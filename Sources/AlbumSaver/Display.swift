@@ -49,6 +49,9 @@ final class DisplayController: ObservableObject {
     private var monitors: [Any] = []
     private var moved: CGFloat = 0
     private var idleTimer: Timer?
+    private let tint = MenuBarTint()
+    @AppStorage("tintMenuBar") var tintMenuBar = true
+    private var tintTask: Task<Void, Never>?
 
     func start(core: Core) {
         self.core = core
@@ -60,10 +63,33 @@ final class DisplayController: ObservableObject {
                                                object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.rebuild() }
         }
+        tint.restoreIfNeeded()   // 上次异常退出时还原壁纸
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tint.restoreIfNeeded() }
+        }
+        core.model.$colors.sink { [weak self] _ in self?.scheduleTint() }.store(in: &bag)
         idleTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkIdle() }
         }
         evaluate()
+    }
+
+    /// 颜色动画(3 秒)结束后再更新壁纸, 避免连续换图
+    func scheduleTint() {
+        tintTask?.cancel()
+        tintTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            guard !Task.isCancelled else { return }
+            syncTint()
+        }
+    }
+    func syncTint() {
+        guard let core else { return }
+        if tintMenuBar, shown == .desktop {
+            let m = core.model.music
+            let colors = (m.playing && m.track != nil) ? core.model.colors : Array(repeating: Color(red: 0.05, green: 0.06, blue: 0.08), count: 9)
+            tint.apply(colors: colors, darken: 0.42)
+        } else if tint.active { tint.restoreIfNeeded() }
     }
 
     /// 菜单里改了模式后调用
@@ -111,6 +137,7 @@ final class DisplayController: ObservableObject {
         guard shown != .none else { return }
         closeWindows(); shown = .none
         removeMonitors()
+        syncTint()
     }
 
     private func show(_ kind: Shown) {
@@ -140,6 +167,7 @@ final class DisplayController: ObservableObject {
             w.orderFrontRegardless()
             windows.append(w)
         }
+        if kind == .desktop { scheduleTint() }
         NSLog("AS display show \(kind) windows=\(windows.count) level=\(level.rawValue) frames=\(windows.map { $0.frame }) screens=\(NSScreen.screens.map { $0.frame })")
         if kind == .overlay { beginOverlay() }
     }

@@ -57,6 +57,7 @@ struct MenuContent: View {
         Picker("Music 播放时", selection: Binding(get: { display.mode }, set: { display.modeRaw = $0.rawValue; display.modeChanged() })) {
             ForEach(DisplayMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
         }
+        Toggle("菜单栏跟随画面变色(会替换桌面壁纸,关闭后还原)", isOn: Binding(get: { display.tintMenuBar }, set: { display.tintMenuBar = $0; display.syncTint() }))
         Toggle("空闲时自动全屏", isOn: display.$autoSaver)
         Picker("空闲时间", selection: display.$idleMinutes) {
             ForEach([1, 2, 5, 10, 15, 30], id: \.self) { Text("\($0) 分钟").tag($0) }
