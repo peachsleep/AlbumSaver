@@ -261,7 +261,7 @@ final class DisplayController: ObservableObject {
                                 style: kind == .desktop ? .desktop : .overlay,
                                 insets: kind == .desktop ? ins : EdgeInsets(),
                                 onControlsFrame: kind == .desktop ? { [weak self] f in self?.controls.update(f) } : nil)
-            let host = NSHostingView(rootView: ZStack(alignment: .topTrailing) {
+            let host = NSHostingView(rootView: ZStack(alignment: .topLeading) {
                 root
                 if kind == .overlay { OverlayCloseButton(state: overlayUI) { [weak self] in self?.dismissOverlay() } }
             })
@@ -360,7 +360,7 @@ final class OverlayUIState: ObservableObject {
     func hideClose() { closeVisible = false }
 }
 
-/// 全屏右上角关闭按钮: 鼠标一动就浮现, 静止后淡出
+/// 全屏左上角关闭按钮: 鼠标一动就浮现, 静止后淡出
 struct OverlayCloseButton: View {
     @ObservedObject var state: OverlayUIState
     var action: () -> Void
@@ -376,7 +376,7 @@ struct OverlayCloseButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
-        .padding(.top, 44).padding(.trailing, 26)
+        .padding(.top, 44).padding(.leading, 26)
         .opacity(state.closeVisible || hover ? 1 : 0)
         .animation(.easeInOut(duration: 0.35), value: state.closeVisible)
         .help("退出全屏 (Esc)")
