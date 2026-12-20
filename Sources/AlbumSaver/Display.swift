@@ -52,6 +52,7 @@ final class DisplayController: ObservableObject {
     private let tint = MenuBarTint()
     @AppStorage("tintMenuBar") var tintMenuBar = true
     private var tintTask: Task<Void, Never>?
+    private var sigSources: [DispatchSourceSignal] = []
 
     func start(core: Core) {
         self.core = core
@@ -66,6 +67,16 @@ final class DisplayController: ObservableObject {
         tint.restoreIfNeeded()   // 上次异常退出时还原壁纸
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.tint.restoreIfNeeded() }
+        }
+        for sig in [SIGTERM, SIGINT, SIGHUP] {
+            signal(sig, SIG_IGN)
+            let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            src.setEventHandler { [weak self] in
+                MainActor.assumeIsolated { self?.tint.restoreIfNeeded() }
+                exit(0)
+            }
+            src.resume()
+            sigSources.append(src)
         }
         core.model.$colors.sink { [weak self] _ in self?.scheduleTint() }.store(in: &bag)
         idleTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
