@@ -207,6 +207,7 @@ struct NowPlayingView: View {
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.white)
                 .frame(width: 520, alignment: .center)
+                .offset(y: 12)   // 往下挪一点, 离封面稍远、离控制条稍近(不改变整体布局)
                 if style == .desktop {
                     // 桌面层: 控制条放回歌名下方、与封面等宽; 实际控件由独立面板绘制, 这里只占位并报告位置
                     Color.clear
