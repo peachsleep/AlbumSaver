@@ -6,9 +6,21 @@ final class Model: ObservableObject {
     let music = MusicBridge()
     let lyricsService = LyricsService()
     @Published var lyrics: [LyricLine] = []
-    @Published var colors: [Color] = Palette.fallback
+    @Published var colors: [Color] = Model.loadColors()
+    static func loadColors() -> [Color] {
+        guard let a = UserDefaults.standard.array(forKey: "lastColors") as? [[Double]], a.count == 9 else { return Palette.fallback }
+        return a.map { Color(.sRGB, red: $0[0], green: $0[1], blue: $0[2]) }
+    }
+    static func saveColors(_ c: [Color]) {
+        let a = c.map { col -> [Double] in
+            let n = NSColor(col).usingColorSpace(.sRGB) ?? .gray
+            return [Double(n.redComponent), Double(n.greenComponent), Double(n.blueComponent)]
+        }
+        UserDefaults.standard.set(a, forKey: "lastColors")
+    }
     @Published var currentIndex = 0
     @Published var fade = 0.0   // 0=正常，1=曲末收敛
+    private var hasShownFirst = false
     private var lyricsKey = ""
     private var colorKey = ""
     private var tick: Timer?
@@ -24,7 +36,10 @@ final class Model: ObservableObject {
         if let t = music.track, music.artworkKey != colorKey, let img = music.artwork {
             colorKey = music.artworkKey
             let c = Palette.mesh(from: img)
-            withAnimation(.easeInOut(duration: 3)) { colors = c }
+            if colorKey.isEmpty == false, UserDefaults.standard.object(forKey: "lastColors") != nil, !hasShownFirst {
+                hasShownFirst = true; colors = c   // 启动后第一次直接用, 不从灰色渐变
+            } else { withAnimation(.easeInOut(duration: 3)) { colors = c } }
+            Model.saveColors(c)
         }
         if let t = music.track, t.key != lyricsKey {
             lyricsKey = t.key

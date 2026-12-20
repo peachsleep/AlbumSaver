@@ -41,7 +41,10 @@ struct RootView: View {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
-        MainActor.assumeIsolated { Core.shared.start() }
+        MainActor.assumeIsolated {
+            Core.shared.start()
+            if Core.shared.display.openMainOnLaunch { Core.shared.showMainWindow() }
+        }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         MainActor.assumeIsolated { Core.shared.showMainWindow() }
@@ -66,7 +69,8 @@ struct MenuContent: View {
         Picker("空闲时间", selection: display.$idleMinutes) {
             ForEach([1, 2, 5, 10, 15, 30], id: \.self) { Text("\($0) 分钟").tag($0) }
         }
-        Toggle("开机自动启动", isOn: Binding(get: { loginItem }, set: { on in
+        Toggle("启动时打开主窗口", isOn: display.$openMainOnLaunch)
+        Toggle("开机自动运行(不用手动打开 App, 播放音乐就自动显示)", isOn: Binding(get: { loginItem }, set: { on in
             do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
             catch { NSLog("AS login item error: \(error)") }
             loginItem = SMAppService.mainApp.status == .enabled

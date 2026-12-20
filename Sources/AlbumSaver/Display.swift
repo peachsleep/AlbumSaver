@@ -76,6 +76,7 @@ final class DisplayController: ObservableObject {
     private let tint = MenuBarTint()
     private let controls = DesktopControls()
     @AppStorage("tintMenuBar") var tintMenuBar = true
+    @AppStorage("openMainOnLaunch") var openMainOnLaunch = true
     private var tintTask: Task<Void, Never>?
     private var sigSources: [DispatchSourceSignal] = []
 
@@ -222,7 +223,9 @@ final class DisplayController: ObservableObject {
             w.setFrame(screen.frame, display: true)
             w.alphaValue = 0
             w.orderFrontRegardless()
-            NSAnimationContext.runAnimationGroup { c in c.duration = 1.8; w.animator().alphaValue = 1 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                NSAnimationContext.runAnimationGroup { c in c.duration = 1.8; w.animator().alphaValue = 1 }
+            }
             windows.append(w)
         }
         if kind == .desktop {
