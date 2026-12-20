@@ -9,11 +9,12 @@ struct RootView: View {
     var showControls = true
     var style: ViewStyle = .window
     var insets = EdgeInsets()
+    var onControlsFrame: ((CGRect?) -> Void)? = nil
     var body: some View {
         let showNow = music.playing && music.track != nil
         ZStack {
             if showNow {
-                NowPlayingView(m: model, music: music, showControls: showControls, style: style, insets: insets).transition(.opacity)
+                NowPlayingView(m: model, music: music, showControls: showControls, style: style, insets: insets, onControlsFrame: onControlsFrame).transition(.opacity)
             } else {
                 CoverWallView(wall: wall, style: style, insets: insets).transition(.opacity)
             }

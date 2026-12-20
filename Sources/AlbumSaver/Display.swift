@@ -74,6 +74,7 @@ final class DisplayController: ObservableObject {
     private var moved: CGFloat = 0
     private var idleTimer: Timer?
     private let tint = MenuBarTint()
+    private let controls = DesktopControls()
     @AppStorage("tintMenuBar") var tintMenuBar = true
     private var tintTask: Task<Void, Never>?
     private var sigSources: [DispatchSourceSignal] = []
@@ -169,6 +170,7 @@ final class DisplayController: ObservableObject {
         NSAnimationContext.runAnimationGroup({ c in c.duration = 0.8; old.forEach { $0.animator().alphaValue = 0 } },
                                              completionHandler: { old.forEach { $0.orderOut(nil) } })
         windows = []
+        controls.detach()
         strips.forEach { $0.orderOut(nil) }
         strips = []
     }
@@ -200,7 +202,8 @@ final class DisplayController: ObservableObject {
             let ins = EdgeInsets(top: f.maxY - vf.maxY, leading: vf.minX - f.minX, bottom: vf.minY - f.minY, trailing: f.maxX - vf.maxX)
             let host = NSHostingView(rootView: RootView(model: core.model, music: core.model.music, wall: core.wall, showControls: false,
                                                         style: kind == .desktop ? .desktop : .overlay,
-                                                        insets: kind == .desktop ? ins : EdgeInsets()))
+                                                        insets: kind == .desktop ? ins : EdgeInsets(),
+                                                        onControlsFrame: kind == .desktop ? { [weak self] f in self?.controls.update(f) } : nil))
             host.frame = CGRect(origin: .zero, size: screen.frame.size)
             w.contentView = host
             w.setFrame(screen.frame, display: true)
@@ -209,7 +212,11 @@ final class DisplayController: ObservableObject {
             NSAnimationContext.runAnimationGroup { c in c.duration = 1.8; w.animator().alphaValue = 1 }
             windows.append(w)
         }
-        if kind == .desktop { syncTint() }
+        if kind == .desktop {
+            syncTint()
+            controls.onFullscreen = { [weak self] in self?.showOverlayNow() }
+            if let s = NSScreen.main ?? NSScreen.screens.first { controls.attach(core: core, screen: s) }
+        }
         NSLog("AS display show \(kind) windows=\(windows.count) strips=\(strips.count) level=\(level.rawValue) frames=\(windows.map { $0.frame }) screens=\(NSScreen.screens.map { $0.frame })")
         if kind == .overlay { beginOverlay() }
     }
