@@ -78,6 +78,9 @@ final class DisplayController: ObservableObject {
     private var idleTimer: Timer?
     private let tint = MenuBarTint()
     private let controls = DesktopControls()
+    let overlayUI = OverlayUIState()
+    private var cursorHidden = false
+    private var cursorTimer: Timer?
     @AppStorage("tintMenuBar") var tintMenuBar = true
     @AppStorage("openMainOnLaunch") var openMainOnLaunch = true
     private var tintTask: Task<Void, Never>?
@@ -254,10 +257,14 @@ final class DisplayController: ObservableObject {
             w.ignoresMouseEvents = (kind == .desktop)
             let f = screen.frame, vf = screen.visibleFrame
             let ins = EdgeInsets(top: f.maxY - vf.maxY, leading: vf.minX - f.minX, bottom: vf.minY - f.minY, trailing: f.maxX - vf.maxX)
-            let host = NSHostingView(rootView: RootView(model: core.model, music: core.model.music, wall: core.wall, showControls: false,
-                                                        style: kind == .desktop ? .desktop : .overlay,
-                                                        insets: kind == .desktop ? ins : EdgeInsets(),
-                                                        onControlsFrame: kind == .desktop ? { [weak self] f in self?.controls.update(f) } : nil))
+            let root = RootView(model: core.model, music: core.model.music, wall: core.wall, showControls: false,
+                                style: kind == .desktop ? .desktop : .overlay,
+                                insets: kind == .desktop ? ins : EdgeInsets(),
+                                onControlsFrame: kind == .desktop ? { [weak self] f in self?.controls.update(f) } : nil)
+            let host = NSHostingView(rootView: ZStack(alignment: .topTrailing) {
+                root
+                if kind == .overlay { OverlayCloseButton(state: overlayUI) { [weak self] in self?.dismissOverlay() } }
+            })
             host.frame = CGRect(origin: .zero, size: screen.frame.size)
             w.contentView = host
             w.setFrame(screen.frame, display: true)
@@ -282,24 +289,45 @@ final class DisplayController: ObservableObject {
 
     private func beginOverlay() {
         overlayStart = Date()
-        NSCursor.hide()
+        overlayUI.showClose()
+        scheduleCursorHide()
         NSApp.activate(ignoringOtherApps: true)
         windows.first?.makeKey()
         // 全屏盖住只能用 Esc 退出(鼠标移动、点击都不会退出, 避免误触)
-        let handler: (NSEvent) -> Bool = { e in e.type == .keyDown && e.keyCode == 53 }
-        if let l = NSEvent.addLocalMonitorForEvents(matching: [.keyDown], handler: { [weak self] e in
+        let handler: (NSEvent) -> Bool = { [weak self] e in
+            if e.type == .mouseMoved { Task { @MainActor in self?.cursorMoved() }; return false }
+            return e.type == .keyDown && e.keyCode == 53
+        }
+        if let l = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .mouseMoved], handler: { [weak self] e in
             if handler(e) { Task { @MainActor in self?.dismissOverlay() }; return nil }
             return e
         }) { monitors.append(l) }
-        if let g = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown], handler: { [weak self] e in
+        if let g = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .mouseMoved], handler: { [weak self] e in
             if handler(e) { Task { @MainActor in self?.dismissOverlay() } }
         }) { monitors.append(g) }
+    }
+
+    private func cursorMoved() {
+        if cursorHidden { NSCursor.unhide(); cursorHidden = false }
+        overlayUI.showClose()
+        scheduleCursorHide()
+    }
+    private func scheduleCursorHide() {
+        cursorTimer?.invalidate()
+        cursorTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.shown == .overlay else { return }
+                if !self.cursorHidden { NSCursor.hide(); self.cursorHidden = true }
+                self.overlayUI.hideClose()
+            }
+        }
     }
 
     func dismissOverlay() {
         guard shown == .overlay else { return }
         NSLog("AS display dismiss overlay")
-        NSCursor.unhide()
+        cursorTimer?.invalidate(); cursorTimer = nil
+        if cursorHidden { NSCursor.unhide(); cursorHidden = false }
         dismissed = true
         closeWindows(); shown = .none
         removeMonitors()
@@ -322,5 +350,35 @@ struct MenuBarStrip: View {
         }
         .opacity(0.62)
         .animation(.easeInOut(duration: 3), value: model.colors)
+    }
+}
+
+@MainActor
+final class OverlayUIState: ObservableObject {
+    @Published var closeVisible = true
+    func showClose() { closeVisible = true }
+    func hideClose() { closeVisible = false }
+}
+
+/// 全屏右上角关闭按钮: 鼠标一动就浮现, 静止后淡出
+struct OverlayCloseButton: View {
+    @ObservedObject var state: OverlayUIState
+    var action: () -> Void
+    @State private var hover = false
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 38, height: 38)
+                .background(Circle().fill(.black.opacity(hover ? 0.65 : 0.4)))
+                .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .padding(.top, 44).padding(.trailing, 26)
+        .opacity(state.closeVisible || hover ? 1 : 0)
+        .animation(.easeInOut(duration: 0.35), value: state.closeVisible)
+        .help("退出全屏 (Esc)")
     }
 }
