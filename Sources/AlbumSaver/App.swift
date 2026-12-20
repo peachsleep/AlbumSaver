@@ -7,13 +7,15 @@ struct RootView: View {
     @ObservedObject var music: MusicBridge
     @ObservedObject var wall: WallModel
     var showControls = true
+    var style: ViewStyle = .window
+    var insets = EdgeInsets()
     var body: some View {
         let showNow = music.playing && music.track != nil
         ZStack {
             if showNow {
-                NowPlayingView(m: model, music: music, showControls: showControls).transition(.opacity)
+                NowPlayingView(m: model, music: music, showControls: showControls, style: style, insets: insets).transition(.opacity)
             } else {
-                CoverWallView(wall: wall).transition(.opacity)
+                CoverWallView(wall: wall, style: style, insets: insets).transition(.opacity)
             }
         }
         .animation(.easeInOut(duration: 1.5), value: showNow)

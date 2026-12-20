@@ -26,6 +26,8 @@ final class WallModel: ObservableObject {
 
 struct CoverWallView: View {
     @ObservedObject var wall: WallModel
+    var style: ViewStyle = .window
+    var insets = EdgeInsets()
     @State private var start = Date()
     static func coprimeStride(_ n: Int) -> Int {
         func gcd(_ a: Int, _ b: Int) -> Int { b == 0 ? a : gcd(b, a % b) }
@@ -69,10 +71,11 @@ struct CoverWallView: View {
                             }
                         }
                     }
-                    .overlay(Color.black.opacity(0.18))
+                    .overlay(Color.black.opacity(style == .desktop ? 0.5 : 0.18))
                 }
             }
         }
+        .overlay { if style == .desktop { DesktopScrim(insets: insets) } }
         .ignoresSafeArea()
     }
 }

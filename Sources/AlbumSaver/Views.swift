@@ -129,31 +129,62 @@ struct ControlsView: View {
     }
 }
 
+enum ViewStyle { case window, desktop, overlay }
+
+/// 桌面壁纸用的边缘处理: 四周暗角 + 顶部(菜单栏)和底部(Dock)渐变压暗
+struct DesktopScrim: View {
+    let insets: EdgeInsets
+    var body: some View {
+        ZStack {
+            EllipticalGradient(colors: [.clear, .black.opacity(0.5)], center: .center,
+                               startRadiusFraction: 0.4, endRadiusFraction: 1.0)
+            VStack(spacing: 0) {
+                LinearGradient(colors: [.black.opacity(0.6), .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: insets.top + 110)
+                Spacer(minLength: 0)
+                LinearGradient(colors: [.clear, .black.opacity(0.65)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: insets.bottom + 140)
+            }
+        }
+        .allowsHitTesting(false)
+        .ignoresSafeArea()
+    }
+}
+
 struct NowPlayingView: View {
     @ObservedObject var m: Model
     @ObservedObject var music: MusicBridge
     var showControls = true
+    var style: ViewStyle = .window
+    var insets = EdgeInsets()
 
     var body: some View {
-        GeometryReader { geo in
-            // 固定设计稿(基准 1440x900)整体缩放: 窗口拖动时文字不重新换行、不重新测量, 因此不会抖动
-            let sc = max(0.3, min(1.0, min(geo.size.width / 1440, geo.size.height / 900)))
-            let wd = geo.size.width / sc, hd = geo.size.height / sc
-            ZStack {
-                MeshBackground(colors: m.colors)
-                Color.black.opacity(0.25 + m.fade)
+        let desk = style == .desktop
+        ZStack {
+            MeshBackground(colors: m.colors)
+            Color.black.opacity((desk ? 0.42 : 0.25) + m.fade)
+            GeometryReader { geo in
+                // 固定设计稿(基准 1440x900)整体缩放: 窗口拖动时文字不重新换行、不重新测量, 因此不会抖动
+                let sc = max(0.3, min(1.0, min(geo.size.width / 1440, geo.size.height / 900)))
+                let wd = geo.size.width / sc, hd = geo.size.height / sc
                 content(width: wd, height: hd)
                     .frame(width: wd, height: hd)
                     .scaleEffect(sc)
                     .frame(width: geo.size.width, height: geo.size.height)
             }
-            .frame(width: geo.size.width, height: geo.size.height)
+            // 桌面模式: 只避开菜单栏和 Dock, 左右严格居中
+            .padding(.top, insets.top + (desk ? 24 : 0))
+            .padding(.bottom, insets.bottom + (desk ? 24 : 0))
+            .padding(.leading, insets.leading)
+            .padding(.trailing, insets.trailing)
+            if desk { DesktopScrim(insets: insets) }
         }
     }
 
     private func content(width: CGFloat, height: CGFloat) -> some View {
         // 歌词栏宽度按 20pt 一档取整, 只有窗口比 16:10 更宽时才变宽, 拖动时极少重新换行
-        let lw = min(900, max(520, floor((width - 160 - 520 - 80) / 20) * 20))
+        // 歌词栏占满封面右侧的剩余宽度(上限 900); 整组内容在可用区域内水平居中
+        let lw = min(900, max(520, width - 160 - 520 - 80))
         return HStack(alignment: .center, spacing: 80) {
             VStack(alignment: .leading, spacing: 24) {
                 ZStack(alignment: .leading) {
@@ -167,6 +198,7 @@ struct NowPlayingView: View {
                 }
                 .animation(.easeInOut(duration: 1.5), value: music.artworkKey)
                 .frame(width: 520, height: 520, alignment: .leading)
+                .background(GeometryReader { g in Color.clear.onAppear { NSLog("AS frame cover \(g.frame(in: .global)) content=\(Int(width))x\(Int(height))") } })
                 VStack(alignment: .leading, spacing: 4) {
                     Text(music.track?.name ?? "未在播放")
                         .font(.system(size: 28, weight: .bold)).lineLimit(2)
@@ -180,8 +212,13 @@ struct NowPlayingView: View {
             .frame(width: 520)
             LyricsView(lines: m.lyrics, index: m.currentIndex, scale: 1)
                 .frame(width: lw, height: height - 120)
+                .background(GeometryReader { g in Color.clear.onAppear { NSLog("AS frame lyrics \(g.frame(in: .global)) lw=\(Int(lw))") } })
+                .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.12),
+                                             .init(color: .black, location: 0.88), .init(color: .clear, location: 1)],
+                                     startPoint: .top, endPoint: .bottom))
         }
-        .frame(width: width, height: height)
+        .frame(width: 520 + 80 + lw)
+        .frame(width: width, height: height, alignment: .center)
     }
 }
 

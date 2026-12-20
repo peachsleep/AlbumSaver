@@ -127,7 +127,11 @@ final class DisplayController: ObservableObject {
             w.isReleasedWhenClosed = false
             w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
             w.ignoresMouseEvents = (kind == .desktop)
-            let host = NSHostingView(rootView: RootView(model: core.model, music: core.model.music, wall: core.wall, showControls: false))
+            let f = screen.frame, vf = screen.visibleFrame
+            let ins = EdgeInsets(top: f.maxY - vf.maxY, leading: vf.minX - f.minX, bottom: vf.minY - f.minY, trailing: f.maxX - vf.maxX)
+            let host = NSHostingView(rootView: RootView(model: core.model, music: core.model.music, wall: core.wall, showControls: false,
+                                                        style: kind == .desktop ? .desktop : .overlay,
+                                                        insets: kind == .desktop ? ins : EdgeInsets()))
             host.frame = CGRect(origin: .zero, size: screen.frame.size)
             w.contentView = host
             w.setFrame(screen.frame, display: true)
