@@ -97,15 +97,14 @@ final class DisplayController: ObservableObject {
         if tintMenuBar, mode == .desktop, UserDefaults.standard.dictionary(forKey: "originalWallpapers") != nil {
             tint.adoptExisting()
         } else { tint.restoreIfNeeded() }
-        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tint.restoreIfNeeded() }
-        }
         for sig in [SIGTERM, SIGINT, SIGHUP] {
             signal(sig, SIG_IGN)
             let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
             src.setEventHandler { [weak self] in
-                MainActor.assumeIsolated { self?.tint.restoreIfNeeded() }
-                exit(0)
+                MainActor.assumeIsolated {
+                    guard let self else { exit(0) }
+                    self.shutdown { exit(0) }
+                }
             }
             src.resume()
             sigSources.append(src)
@@ -113,9 +112,47 @@ final class DisplayController: ObservableObject {
         idleTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkIdle() }
         }
+        observeLock()
         lastScreens = NSScreen.screens.map { "\($0.frame)" }.joined(separator: ";")
         evaluate()
     }
+
+    private var shuttingDown = false
+    /// 渐隐退出: 先在窗口遮挡下还原壁纸, 再把窗口淡出, 最后才结束进程
+    func shutdown(completion: @escaping () -> Void) {
+        guard !shuttingDown else { return }
+        shuttingDown = true
+        let hasWindows = !windows.isEmpty
+        controls.detach()
+        removeMonitors()
+        if tint.active { tint.restoreIfNeeded() }
+        guard hasWindows else { completion(); return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            self.closeWindows(duration: 1.6)
+            self.shown = .none
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { completion() }
+        }
+    }
+
+    // 锁屏时还原原壁纸(锁屏界面使用桌面壁纸), 解锁后再换回
+    private func observeLock() {
+        let c = DistributedNotificationCenter.default()
+        c.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.restoreOnLock, self.tint.active else { return }
+                NSLog("AS lock: restore wallpaper"); self.tint.restoreIfNeeded(); self.lockedRestored = true
+            }
+        }
+        c.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.lockedRestored else { return }
+                self.lockedRestored = false
+                NSLog("AS unlock: re-apply tint"); self.syncTint()
+            }
+        }
+    }
+    private var lockedRestored = false
+    @AppStorage("restoreOnLock") var restoreOnLock = true
 
     /// 颜色动画(3 秒)结束后再更新壁纸, 避免连续换图
     func scheduleTint() {
@@ -182,9 +219,9 @@ final class DisplayController: ObservableObject {
         shown = .none; closeWindows(); show(s)
     }
 
-    private func closeWindows() {
+    private func closeWindows(duration: TimeInterval = 0.8) {
         let old = windows
-        NSAnimationContext.runAnimationGroup({ c in c.duration = 0.8; old.forEach { $0.animator().alphaValue = 0 } },
+        NSAnimationContext.runAnimationGroup({ c in c.duration = duration; old.forEach { $0.animator().alphaValue = 0 } },
                                              completionHandler: { old.forEach { $0.orderOut(nil) } })
         windows = []
         controls.detach()
@@ -226,8 +263,11 @@ final class DisplayController: ObservableObject {
             w.setFrame(screen.frame, display: true)
             w.alphaValue = 0
             w.orderFrontRegardless()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                NSAnimationContext.runAnimationGroup { c in c.duration = 1.8; w.animator().alphaValue = 1 }
+            // 桌面层等布局算好再淡入; 全屏盖住立即淡入(否则用户先看到下面的窗口)
+            let delay = kind == .desktop ? 0.6 : 0.0
+            let dur = kind == .desktop ? 1.8 : 0.35
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                NSAnimationContext.runAnimationGroup { c in c.duration = dur; w.animator().alphaValue = 1 }
             }
             windows.append(w)
         }
@@ -246,10 +286,11 @@ final class DisplayController: ObservableObject {
         NSApp.activate(ignoringOtherApps: true)
         windows.first?.makeKey()
         let handler: (NSEvent) -> Bool = { [weak self] e in
-            guard let self, Date().timeIntervalSince(self.overlayStart) > 1.0 else { return false }
+            // 进入后 1.5 秒内忽略所有操作(点击按钮后手还在动); 之后鼠标累计移动超过 40 像素才退出
+            guard let self, Date().timeIntervalSince(self.overlayStart) > 1.5 else { return false }
             if e.type == .mouseMoved {
                 self.moved += abs(e.deltaX) + abs(e.deltaY)
-                return self.moved > 8
+                return self.moved > 40
             }
             return true
         }

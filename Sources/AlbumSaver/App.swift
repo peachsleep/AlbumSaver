@@ -46,6 +46,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if Core.shared.display.openMainOnLaunch { Core.shared.showMainWindow() }
         }
     }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let ok = MainActor.assumeIsolated { () -> Bool in
+            Core.shared.display.shutdown { NSApp.reply(toApplicationShouldTerminate: true) }
+            return true
+        }
+        return ok ? .terminateLater : .terminateNow
+    }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         MainActor.assumeIsolated { Core.shared.showMainWindow() }
         return true

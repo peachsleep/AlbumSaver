@@ -12,9 +12,45 @@ final class MenuBarTint {
 
     private func screenId(_ s: NSScreen) -> String { s.localizedName }
 
+    // 整份系统壁纸配置的备份(任何类型的壁纸都能原样还原)
+    private let indexURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/com.apple.wallpaper/Store/Index.plist")
+    private let backupURL = Dirs.make(.applicationSupportDirectory, "wallpaper-backup").appendingPathComponent("Index.plist")
+
+    /// 当前配置不是我们换上的壁纸时, 才备份(这样用户重新选了壁纸也会被记录)
+    private func backupIndexIfNeeded() {
+        guard let data = try? Data(contentsOf: indexURL),
+              data.range(of: Data("AlbumSaver/menubar".utf8)) == nil else { return }
+        // plist 是二进制格式, 路径字符串可能是 UTF-16, 再用文本方式检查一次
+        if let s = String(data: data, encoding: .isoLatin1), s.contains("AlbumSaver/menubar") { return }
+        do { try data.write(to: backupURL); NSLog("AS tint backed up Index.plist (\(data.count) bytes)") }
+        catch { NSLog("AS tint backup error: \(error)") }
+    }
+
+    private func restoreIndexFromBackup() -> Bool {
+        guard let data = try? Data(contentsOf: backupURL) else { return false }
+        do { try data.write(to: indexURL) } catch { NSLog("AS tint index restore error: \(error)"); return false }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
+        p.arguments = ["WallpaperAgent"]
+        try? p.run(); p.waitUntilExit()
+        NSLog("AS tint restored Index.plist from backup, WallpaperAgent restarted")
+        return true
+    }
+
     func adoptExisting() { active = true; NSLog("AS tint adopted existing") }
 
     func restoreIfNeeded() {
+        if restoreIndexFromBackup() {
+            UserDefaults.standard.removeObject(forKey: key)
+            active = false
+            return
+        }
+        // 没有可靠备份: 不动壁纸(旧版本记录的原壁纸地址不可信)
+        UserDefaults.standard.removeObject(forKey: key)
+        active = false
+        NSLog("AS tint: no backup, wallpaper left untouched")
+        return
         guard let saved = UserDefaults.standard.dictionary(forKey: key) as? [String: String] else { return }
         for s in NSScreen.screens {
             if let str = saved[screenId(s)], let url = URL(string: str) {
@@ -39,6 +75,12 @@ final class MenuBarTint {
 
     /// 用给定的 3x3 颜色渲染与画面一致的暗色渐变并设为壁纸
     func apply(colors: [Color], darken: Double) {
+        backupIndexIfNeeded()
+        // 没有备份就不替换壁纸, 避免之后无法还原
+        guard FileManager.default.fileExists(atPath: backupURL.path) else {
+            NSLog("AS tint: no wallpaper backup yet (current wallpaper is already tinted); not replacing. Choose your wallpaper in System Settings first.")
+            return
+        }
         saveOriginals()
         for s in NSScreen.screens {
             let size = CGSize(width: 480, height: 300)

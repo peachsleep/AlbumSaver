@@ -36,6 +36,7 @@ struct SettingsView: View {
                     Picker("空闲时间", selection: display.$idleMinutes) {
                         ForEach([1, 2, 5, 10, 15, 30], id: \.self) { Text("\($0) 分钟").tag($0) }
                     }.frame(width: 220)
+                    Toggle("锁屏时还原原壁纸(锁屏界面用的就是桌面壁纸)", isOn: display.$restoreOnLock)
                     Toggle("桌面层时替换壁纸,让菜单栏变深色(关闭后还原壁纸)", isOn: Binding(get: { display.tintMenuBar }, set: { display.tintMenuBar = $0; display.syncTint() }))
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
             }
