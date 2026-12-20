@@ -17,12 +17,26 @@ final class MenuBarTint {
         .appendingPathComponent("Library/Application Support/com.apple.wallpaper/Store/Index.plist")
     private let backupURL = Dirs.make(.applicationSupportDirectory, "wallpaper-backup").appendingPathComponent("Index.plist")
 
-    /// 当前配置不是我们换上的壁纸时, 才备份(这样用户重新选了壁纸也会被记录)
-    private func backupIndexIfNeeded() {
+    /// 解析 Index.plist: 当前桌面是否正在使用我们生成的渐变图(只看当前选中的壁纸, 不看文件里的残留字符串)
+    private func currentIsTinted() -> Bool {
         guard let data = try? Data(contentsOf: indexURL),
-              data.range(of: Data("AlbumSaver/menubar".utf8)) == nil else { return }
-        // plist 是二进制格式, 路径字符串可能是 UTF-16, 再用文本方式检查一次
-        if let s = String(data: data, encoding: .isoLatin1), s.contains("AlbumSaver/menubar") { return }
+              let d = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let displays = d["Displays"] as? [String: Any] else { return false }
+        for (_, v) in displays {
+            guard let disp = v as? [String: Any], let desk = disp["Desktop"] as? [String: Any],
+                  let content = desk["Content"] as? [String: Any], let choices = content["Choices"] as? [[String: Any]] else { continue }
+            for c in choices {
+                for f in (c["Files"] as? [[String: Any]]) ?? [] {
+                    if let r = f["relative"] as? String, r.contains("AlbumSaver/menubar") { return true }
+                }
+            }
+        }
+        return false
+    }
+
+    /// 当前壁纸不是我们换上的时, 才备份(这样用户重新选了壁纸也会被记录)
+    private func backupIndexIfNeeded() {
+        guard !currentIsTinted(), let data = try? Data(contentsOf: indexURL) else { return }
         do { try data.write(to: backupURL); NSLog("AS tint backed up Index.plist (\(data.count) bytes)") }
         catch { NSLog("AS tint backup error: \(error)") }
     }
@@ -78,7 +92,7 @@ final class MenuBarTint {
         backupIndexIfNeeded()
         // 没有备份就不替换壁纸, 避免之后无法还原
         guard FileManager.default.fileExists(atPath: backupURL.path) else {
-            NSLog("AS tint: no wallpaper backup yet (current wallpaper is already tinted); not replacing. Choose your wallpaper in System Settings first.")
+            NSLog("AS tint: no wallpaper backup; not replacing")
             return
         }
         saveOriginals()

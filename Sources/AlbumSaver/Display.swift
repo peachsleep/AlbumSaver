@@ -281,25 +281,17 @@ final class DisplayController: ObservableObject {
     }
 
     private func beginOverlay() {
-        overlayStart = Date(); moved = 0
+        overlayStart = Date()
         NSCursor.hide()
         NSApp.activate(ignoringOtherApps: true)
         windows.first?.makeKey()
-        let handler: (NSEvent) -> Bool = { [weak self] e in
-            // 进入后 1.5 秒内忽略所有操作(点击按钮后手还在动); 之后鼠标累计移动超过 40 像素才退出
-            guard let self, Date().timeIntervalSince(self.overlayStart) > 1.5 else { return false }
-            if e.type == .mouseMoved {
-                self.moved += abs(e.deltaX) + abs(e.deltaY)
-                return self.moved > 40
-            }
-            return true
-        }
-        let mask: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel, .mouseMoved]
-        if let l = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] e in
+        // 全屏盖住只能用 Esc 退出(鼠标移动、点击都不会退出, 避免误触)
+        let handler: (NSEvent) -> Bool = { e in e.type == .keyDown && e.keyCode == 53 }
+        if let l = NSEvent.addLocalMonitorForEvents(matching: [.keyDown], handler: { [weak self] e in
             if handler(e) { Task { @MainActor in self?.dismissOverlay() }; return nil }
             return e
         }) { monitors.append(l) }
-        if let g = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .scrollWheel, .mouseMoved, .keyDown], handler: { [weak self] e in
+        if let g = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown], handler: { [weak self] e in
             if handler(e) { Task { @MainActor in self?.dismissOverlay() } }
         }) { monitors.append(g) }
     }
