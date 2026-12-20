@@ -41,6 +41,7 @@ final class DisplayController: ObservableObject {
     private enum Shown { case none, desktop, overlay }
     private var shown = Shown.none
     private var windows: [NSWindow] = []
+    private var strips: [NSWindow] = []
     private weak var core: Core?
     private var bag = Set<AnyCancellable>()
     private var wasPlaying = false
@@ -78,7 +79,6 @@ final class DisplayController: ObservableObject {
             src.resume()
             sigSources.append(src)
         }
-        core.model.$colors.sink { [weak self] _ in self?.scheduleTint() }.store(in: &bag)
         idleTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkIdle() }
         }
@@ -97,9 +97,8 @@ final class DisplayController: ObservableObject {
     func syncTint() {
         guard let core else { return }
         if tintMenuBar, shown == .desktop {
-            let m = core.model.music
-            let colors = (m.playing && m.track != nil) ? core.model.colors : Array(repeating: Color(red: 0.05, green: 0.06, blue: 0.08), count: 9)
-            tint.apply(colors: colors, darken: 0.42)
+            // 只在进入时换一次固定的深色壁纸(让菜单栏文字保持白色), 颜色变化交给色条动画
+            if !tint.active { tint.apply(colors: Array(repeating: Color(red: 0.04, green: 0.05, blue: 0.07), count: 9), darken: 0) }
         } else if tint.active { tint.restoreIfNeeded() }
     }
 
@@ -142,6 +141,8 @@ final class DisplayController: ObservableObject {
     private func closeWindows() {
         windows.forEach { $0.orderOut(nil) }
         windows = []
+        strips.forEach { $0.orderOut(nil) }
+        strips = []
     }
 
     private func hide() {
@@ -177,9 +178,25 @@ final class DisplayController: ObservableObject {
             w.setFrame(screen.frame, display: true)
             w.orderFrontRegardless()
             windows.append(w)
+            // 菜单栏始终可见时, 在它上方放一条半透明渐变色条(菜单栏自动隐藏时不需要)
+            let barH = f.maxY - vf.maxY
+            if kind == .desktop, tintMenuBar, barH > 5 {
+                let sw = SaverWindow(contentRect: NSRect(x: f.minX, y: f.maxY - barH, width: f.width, height: barH),
+                                     styleMask: .borderless, backing: .buffered, defer: false, screen: screen)
+                sw.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
+                sw.isOpaque = false; sw.backgroundColor = .clear; sw.hasShadow = false
+                sw.isReleasedWhenClosed = false; sw.ignoresMouseEvents = true
+                sw.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+                let h = NSHostingView(rootView: MenuBarStrip(model: core.model))
+                h.frame = CGRect(origin: .zero, size: CGSize(width: f.width, height: barH))
+                sw.contentView = h
+                sw.setFrame(NSRect(x: f.minX, y: f.maxY - barH, width: f.width, height: barH), display: true)
+                sw.orderFrontRegardless()
+                strips.append(sw)
+            }
         }
         if kind == .desktop { scheduleTint() }
-        NSLog("AS display show \(kind) windows=\(windows.count) level=\(level.rawValue) frames=\(windows.map { $0.frame }) screens=\(NSScreen.screens.map { $0.frame })")
+        NSLog("AS display show \(kind) windows=\(windows.count) strips=\(strips.count) level=\(level.rawValue) frames=\(windows.map { $0.frame }) screens=\(NSScreen.screens.map { $0.frame })")
         if kind == .overlay { beginOverlay() }
     }
 
@@ -219,5 +236,18 @@ final class DisplayController: ObservableObject {
     private func removeMonitors() {
         monitors.forEach { NSEvent.removeMonitor($0) }
         monitors = []
+    }
+}
+
+struct MenuBarStrip: View {
+    @ObservedObject var model: Model
+    var body: some View {
+        let c = model.colors.count == 9 ? model.colors : Array(repeating: Color(white: 0.1), count: 9)
+        ZStack {
+            LinearGradient(colors: [c[0], c[1], c[2]], startPoint: .leading, endPoint: .trailing)
+            Color.black.opacity(0.4)
+        }
+        .opacity(0.62)
+        .animation(.easeInOut(duration: 3), value: model.colors)
     }
 }
