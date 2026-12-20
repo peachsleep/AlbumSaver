@@ -16,7 +16,7 @@ final class ControlState: ObservableObject {
 /// 桌面层控制条: 紧贴歌名右侧, 平时半透明且鼠标穿透, 光标停在上面时渐变为不透明并可点击
 @MainActor
 final class DesktopControls {
-    static let designSize = CGSize(width: 190, height: 62)
+    static let designSize = CGSize(width: 520, height: 118)
     private var panel: ControlPanel?
     private weak var screen: NSScreen?
     private var globalMon: Any?
@@ -107,38 +107,40 @@ struct CompactControlsView: View {
     @ObservedObject var state: ControlState
     var onFullscreen: () -> Void
     @State private var dragProgress: Double?
+    private func fmt(_ s: Double) -> String { let t = Int(max(0, s)); return String(format: "%d:%02d", t / 60, t % 60) }
 
     var body: some View {
         let size = DesktopControls.designSize
-        VStack(spacing: 4) {
-            HStack(spacing: 16) {
-                Button { music.previous() } label: { Image(systemName: "backward.fill") }
-                Button { music.togglePlay() } label: { Image(systemName: music.playing ? "pause.fill" : "play.fill").frame(width: 18) }
-                    .font(.system(size: 18))
-                Button { music.next() } label: { Image(systemName: "forward.fill") }
-                Spacer(minLength: 0)
-                Button { onFullscreen() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                    .help("全屏")
-            }
-            .font(.system(size: 13))
-            .buttonStyle(.plain)
-            .frame(height: 24)
+        VStack(spacing: 8) {
             TimelineView(.periodic(from: .now, by: 0.5)) { _ in
                 let dur = max(music.track?.duration ?? 1, 1)
                 let p = dragProgress ?? min(dur, music.position) / dur
-                ThinSlider(value: p, onChange: { dragProgress = $0; state.interacting = true },
-                           onEnd: { music.seek(to: $0 * dur); dragProgress = nil; state.interacting = false },
-                           height: 4)
-                    .frame(height: 14)
+                VStack(spacing: 2) {
+                    ThinSlider(value: p, onChange: { dragProgress = $0; state.interacting = true },
+                               onEnd: { music.seek(to: $0 * dur); dragProgress = nil; state.interacting = false })
+                    HStack { Text(fmt(p * dur)); Spacer(); Text("-" + fmt(dur - p * dur)) }
+                        .font(.system(size: 12).monospacedDigit()).opacity(0.6)
+                }
             }
-            HStack(spacing: 6) {
-                Image(systemName: "speaker.fill").font(.system(size: 9)).opacity(0.8)
+            ZStack {
+                HStack(spacing: 28) {
+                    Button { music.previous() } label: { Image(systemName: "backward.fill") }
+                    Button { music.togglePlay() } label: { Image(systemName: music.playing ? "pause.fill" : "play.fill").frame(width: 30) }
+                        .font(.system(size: 30))
+                    Button { music.next() } label: { Image(systemName: "forward.fill") }
+                }
+                .font(.system(size: 22))
+                HStack { Spacer(); Button { onFullscreen() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                    .font(.system(size: 16)).help("全屏") }
+            }
+            .buttonStyle(.plain)
+            HStack(spacing: 8) {
+                Image(systemName: "speaker.fill").font(.system(size: 12)).opacity(0.7)
                 ThinSlider(value: music.volume / 100,
                            onChange: { music.adjustingVolume = true; state.interacting = true; music.setVolume($0 * 100) },
-                           onEnd: { music.setVolume($0 * 100); music.adjustingVolume = false; state.interacting = false },
-                           height: 4)
+                           onEnd: { music.setVolume($0 * 100); music.adjustingVolume = false; state.interacting = false })
+                Image(systemName: "speaker.wave.3.fill").font(.system(size: 12)).opacity(0.7)
             }
-            .frame(height: 14)
         }
         .foregroundStyle(.white)
         .frame(width: size.width, height: size.height, alignment: .top)

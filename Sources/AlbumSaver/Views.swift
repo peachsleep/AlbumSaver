@@ -198,28 +198,26 @@ struct NowPlayingView: View {
                 .animation(.easeInOut(duration: 1.5), value: music.artworkKey)
                 .frame(width: 520, height: 520, alignment: .leading)
                 .background(GeometryReader { g in Color.clear.onAppear { NSLog("AS frame cover \(g.frame(in: .global)) content=\(Int(width))x\(Int(height))") } })
-                HStack(alignment: .top, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(music.track?.name ?? "未在播放")
-                            .font(.system(size: 28, weight: .bold)).lineLimit(2)
-                        Text(music.track?.artist ?? "")
-                            .font(.system(size: 20)).opacity(0.7).lineLimit(1)
-                    }
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    if style == .desktop {
-                        // 桌面层: 紧凑控制条放在歌名右侧, 右边缘不超过封面右边缘; 实际控件由独立面板绘制
-                        Color.clear
-                            .frame(width: DesktopControls.designSize.width, height: DesktopControls.designSize.height)
-                            .background(GeometryReader { g in
-                                Color.clear
-                                    .onAppear { onControlsFrame?(g.frame(in: .global)) }
-                                    .onChange(of: g.frame(in: .global)) { _, f in onControlsFrame?(f) }
-                                    .onDisappear { onControlsFrame?(nil) }
-                            })
-                    }
+                VStack(spacing: 4) {
+                    Text(music.track?.name ?? "未在播放")
+                        .font(.system(size: 28, weight: .bold)).lineLimit(2)
+                    Text(music.track?.artist ?? "")
+                        .font(.system(size: 20)).opacity(0.7).lineLimit(1)
                 }
-                .frame(width: 520, alignment: .leading)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.white)
+                .frame(width: 520, alignment: .center)
+                if style == .desktop {
+                    // 桌面层: 控制条放回歌名下方、与封面等宽; 实际控件由独立面板绘制, 这里只占位并报告位置
+                    Color.clear
+                        .frame(width: DesktopControls.designSize.width, height: DesktopControls.designSize.height)
+                        .background(GeometryReader { g in
+                            Color.clear
+                                .onAppear { onControlsFrame?(g.frame(in: .global)) }
+                                .onChange(of: g.frame(in: .global)) { _, f in onControlsFrame?(f) }
+                                .onDisappear { onControlsFrame?(nil) }
+                        })
+                }
                 if showControls { ControlsView(music: music, sc: 1).frame(width: 520).transition(.opacity) }
             }
             .frame(width: 520)
