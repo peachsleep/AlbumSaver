@@ -87,7 +87,7 @@ final class DisplayController: ObservableObject {
             .store(in: &bag)
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.rebuild() }
+            Task { @MainActor in self?.screensMaybeChanged() }
         }
         // 上次异常退出时壁纸可能已被换过: 仍需要深色壁纸则沿用(避免先还原再替换造成闪亮), 否则还原
         if tintMenuBar, mode == .desktop, UserDefaults.standard.dictionary(forKey: "originalWallpapers") != nil {
@@ -109,6 +109,7 @@ final class DisplayController: ObservableObject {
         idleTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkIdle() }
         }
+        lastScreens = NSScreen.screens.map { "\($0.frame)" }.joined(separator: ";")
         evaluate()
     }
 
@@ -157,6 +158,18 @@ final class DisplayController: ObservableObject {
         guard autoSaver, shown != .overlay else { return }
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
         if idle >= Double(idleMinutes * 60) { show(.overlay) }
+    }
+
+    private var lastScreens = ""
+    private func screenSignature() -> String {
+        NSScreen.screens.map { "\($0.frame)|\($0.visibleFrame.origin.y)" }.joined(separator: ";")
+    }
+    /// 只有显示器数量/尺寸真的变了才重建; 切换 Dock 图标、打开主窗口等造成的通知忽略
+    private func screensMaybeChanged() {
+        let sig = NSScreen.screens.map { "\($0.frame)" }.joined(separator: ";")
+        guard sig != lastScreens else { return }
+        lastScreens = sig
+        rebuild()
     }
 
     private func rebuild() {
