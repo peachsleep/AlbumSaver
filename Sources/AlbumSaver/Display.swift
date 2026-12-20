@@ -23,6 +23,29 @@ final class Core {
     let wall = WallModel()
     let display = DisplayController()
     private var started = false
+    private var mainWindow: NSWindow?
+    func showMainWindow() {
+        if mainWindow == nil {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 700),
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                             backing: .buffered, defer: false)
+            w.titlebarAppearsTransparent = true
+            w.titleVisibility = .hidden
+            w.isReleasedWhenClosed = false
+            w.minSize = NSSize(width: 720, height: 450)
+            w.backgroundColor = .black
+            w.contentView = NSHostingView(rootView: RootView(model: model, music: model.music, wall: wall))
+            w.center()
+            mainWindow = w
+            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
+                NSApp.setActivationPolicy(.accessory)
+            }
+        }
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        mainWindow?.makeKeyAndOrderFront(nil)
+    }
+
     func start() {
         guard !started else { return }
         started = true
@@ -65,7 +88,10 @@ final class DisplayController: ObservableObject {
                                                object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.rebuild() }
         }
-        tint.restoreIfNeeded()   // 上次异常退出时还原壁纸
+        // 上次异常退出时壁纸可能已被换过: 仍需要深色壁纸则沿用(避免先还原再替换造成闪亮), 否则还原
+        if tintMenuBar, mode == .desktop, UserDefaults.standard.dictionary(forKey: "originalWallpapers") != nil {
+            tint.adoptExisting()
+        } else { tint.restoreIfNeeded() }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.tint.restoreIfNeeded() }
         }
@@ -139,7 +165,9 @@ final class DisplayController: ObservableObject {
     }
 
     private func closeWindows() {
-        windows.forEach { $0.orderOut(nil) }
+        let old = windows
+        NSAnimationContext.runAnimationGroup({ c in c.duration = 0.8; old.forEach { $0.animator().alphaValue = 0 } },
+                                             completionHandler: { old.forEach { $0.orderOut(nil) } })
         windows = []
         strips.forEach { $0.orderOut(nil) }
         strips = []
@@ -176,10 +204,12 @@ final class DisplayController: ObservableObject {
             host.frame = CGRect(origin: .zero, size: screen.frame.size)
             w.contentView = host
             w.setFrame(screen.frame, display: true)
+            w.alphaValue = 0
             w.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { c in c.duration = 1.8; w.animator().alphaValue = 1 }
             windows.append(w)
         }
-        if kind == .desktop { scheduleTint() }
+        if kind == .desktop { syncTint() }
         NSLog("AS display show \(kind) windows=\(windows.count) strips=\(strips.count) level=\(level.rawValue) frames=\(windows.map { $0.frame }) screens=\(NSScreen.screens.map { $0.frame })")
         if kind == .overlay { beginOverlay() }
     }

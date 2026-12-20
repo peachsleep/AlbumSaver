@@ -42,16 +42,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
         MainActor.assumeIsolated { Core.shared.start() }
     }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        MainActor.assumeIsolated { Core.shared.showMainWindow() }
+        return true
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { false }
 }
 
 struct MenuContent: View {
     @ObservedObject var display: DisplayController
-    @Environment(\.openWindow) private var openWindow
     @State private var loginItem = SMAppService.mainApp.status == .enabled
     var body: some View {
         let core = Core.shared
-        Button("打开主窗口") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
+        Button("打开主窗口") { core.showMainWindow() }
         Button("立即启动全屏屏保") { display.showOverlayNow() }
         Divider()
         Picker("Music 播放时", selection: Binding(get: { display.mode }, set: { display.modeRaw = $0.rawValue; display.modeChanged() })) {
@@ -86,13 +89,6 @@ struct AlbumSaverApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
-        Window("AlbumSaver", id: "main") {
-            RootView(model: Core.shared.model, music: Core.shared.model.music, wall: Core.shared.wall)
-                .frame(minWidth: 720, minHeight: 450)
-        }
-        .windowStyle(.hiddenTitleBar)
-        .defaultLaunchBehavior(.suppressed)
-
         MenuBarExtra("AlbumSaver", systemImage: "music.note.tv") {
             MenuContent(display: Core.shared.display)
         }

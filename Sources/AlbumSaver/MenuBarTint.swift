@@ -12,6 +12,8 @@ final class MenuBarTint {
 
     private func screenId(_ s: NSScreen) -> String { s.localizedName }
 
+    func adoptExisting() { active = true; NSLog("AS tint adopted existing") }
+
     func restoreIfNeeded() {
         guard let saved = UserDefaults.standard.dictionary(forKey: key) as? [String: String] else { return }
         for s in NSScreen.screens {
