@@ -176,6 +176,7 @@ struct NowPlayingView: View {
     var style: ViewStyle = .window
     var insets = EdgeInsets()
     var onControlsFrame: ((CGRect?) -> Void)? = nil
+    @State private var enter = 0   // 0 未开始 1 封面 2 歌名 3 歌词
 
     var body: some View {
         let desk = style == .desktop
@@ -186,6 +187,12 @@ struct NowPlayingView: View {
                 // 以整个屏幕/窗口为准: 设计稿 1440x900 整体缩放, 内容组放在正中
                 let sc = max(0.3, min(1.0, min(geo.size.width / 1440, geo.size.height / 900))) * 0.82
                 content(width: 1100, height: 900)
+                    .onAppear {
+                        enter = 0
+                        withAnimation(.easeOut(duration: 1.0).delay(0.15)) { enter = 1 }
+                        withAnimation(.easeOut(duration: 0.9).delay(0.9)) { enter = 2 }
+                        withAnimation(.easeOut(duration: 1.4).delay(1.7)) { enter = 3 }
+                    }
                     .frame(width: 1100, height: 900)
                     .scaleEffect(sc)
                     .frame(width: geo.size.width, height: geo.size.height, alignment: .center)
@@ -212,6 +219,8 @@ struct NowPlayingView: View {
                 }
                 .animation(.easeInOut(duration: 1.5), value: music.artworkKey)
                 .frame(width: 520, height: 520, alignment: .leading)
+                .opacity(enter >= 1 ? 1 : 0)
+                .scaleEffect(enter >= 1 ? 1 : 0.94)
                 .background(GeometryReader { g in Color.clear.onAppear { NSLog("AS frame cover \(g.frame(in: .global)) content=\(Int(width))x\(Int(height))") } })
                 VStack(spacing: 4) {
                     Text(music.track?.name ?? "未在播放")
@@ -222,7 +231,8 @@ struct NowPlayingView: View {
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.white)
                 .frame(width: 520, alignment: .center)
-                .offset(y: 12)   // 往下挪一点, 离封面稍远、离控制条稍近(不改变整体布局)
+                .opacity(enter >= 2 ? 1 : 0)
+                .offset(y: 12 + (enter >= 2 ? 0 : 10))   // 往下挪一点, 离封面稍远、离控制条稍近(不改变整体布局)
                 if style == .desktop {
                     // 桌面层: 控制条放回歌名下方、与封面等宽; 实际控件由独立面板绘制, 这里只占位并报告位置
                     Color.clear
@@ -240,6 +250,8 @@ struct NowPlayingView: View {
             LyricsView(lines: m.lyrics, index: m.currentIndex, scale: 1)
                 .frame(width: lw, height: height - 120)
                 .background(GeometryReader { g in Color.clear.onAppear { NSLog("AS frame lyrics \(g.frame(in: .global)) lw=\(Int(lw))") } })
+                .opacity(enter >= 3 ? 1 : 0)
+                .offset(y: enter >= 3 ? 0 : 18)
                 .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.12),
                                              .init(color: .black, location: 0.88), .init(color: .clear, location: 1)],
                                      startPoint: .top, endPoint: .bottom))

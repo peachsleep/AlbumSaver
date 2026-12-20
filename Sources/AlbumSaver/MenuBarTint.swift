@@ -53,12 +53,24 @@ final class MenuBarTint {
     }
 
     var needsRestore: Bool { active || currentIsTinted() }
+    /// 菜单栏颜色由 Dock 进程缓存, 换壁纸后不会自己刷新, 需要让 Dock 重载(窗口已盖住桌面, 不会被看到)
+    private func refreshMenuBar() {
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.8) {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
+            p.arguments = ["Dock"]
+            try? p.run(); p.waitUntilExit()
+            NSLog("AS tint refreshed menu bar (Dock reloaded)")
+        }
+    }
+
     func adoptExisting() { active = true; NSLog("AS tint adopted existing") }
 
     func restoreIfNeeded() {
         if restoreIndexFromBackup() {
             UserDefaults.standard.removeObject(forKey: key)
             active = false
+            refreshMenuBar()
             return
         }
         // 没有可靠备份: 不动壁纸(旧版本记录的原壁纸地址不可信)
@@ -120,6 +132,7 @@ final class MenuBarTint {
                 try NSWorkspace.shared.setDesktopImageURL(f, for: s, options: [.imageScaling: NSImageScaling.scaleAxesIndependently.rawValue,
                                                                               .allowClipping: false])
                 active = true
+                refreshMenuBar()
                 NSLog("AS tint applied \(f.lastPathComponent) back=\(NSWorkspace.shared.desktopImageURL(for: s)?.lastPathComponent ?? "nil")")
             } catch { NSLog("AS tint set error: \(error)") }
         }
