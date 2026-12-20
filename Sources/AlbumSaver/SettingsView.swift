@@ -1,0 +1,78 @@
+import SwiftUI
+import ServiceManagement
+
+struct SettingsView: View {
+    @ObservedObject var display: DisplayController
+    @ObservedObject var wall: WallModel
+    @State private var loginItem = SMAppService.mainApp.status == .enabled
+    @State private var loginNote = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("设置").font(.system(size: 17, weight: .bold))
+
+            GroupBox("运行方式") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle("开机自动运行(不用手动打开 App,播放音乐就自动显示)", isOn: Binding(get: { loginItem }, set: { on in
+                        do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }; loginNote = "" }
+                        catch { loginNote = "设置失败: \(error.localizedDescription)" }
+                        loginItem = SMAppService.mainApp.status == .enabled
+                        if on && !loginItem { loginNote = loginNote.isEmpty ? "需要在 系统设置 → 通用 → 登录项 里允许 AlbumSaver" : loginNote }
+                    }))
+                    if !loginNote.isEmpty { Text(loginNote).font(.caption).foregroundStyle(.orange) }
+                    Toggle("启动时打开这个主窗口(关掉则静默后台运行)", isOn: display.$openMainOnLaunch)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
+            }
+
+            GroupBox("Music 播放时") {
+                Picker("", selection: Binding(get: { display.mode }, set: { display.modeRaw = $0.rawValue; display.modeChanged() })) {
+                    ForEach(DisplayMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.radioGroup).labelsHidden().frame(maxWidth: .infinity, alignment: .leading).padding(6)
+            }
+
+            GroupBox("屏保与菜单栏") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle("空闲时自动全屏", isOn: display.$autoSaver)
+                    Picker("空闲时间", selection: display.$idleMinutes) {
+                        ForEach([1, 2, 5, 10, 15, 30], id: \.self) { Text("\($0) 分钟").tag($0) }
+                    }.frame(width: 220)
+                    Toggle("桌面层时替换壁纸,让菜单栏变深色(关闭后还原壁纸)", isOn: Binding(get: { display.tintMenuBar }, set: { display.tintMenuBar = $0; display.syncTint() }))
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
+            }
+
+            HStack {
+                Button("立即全屏") { display.showOverlayNow() }
+                Button("导入图片…") {
+                    let p = NSOpenPanel()
+                    p.allowsMultipleSelection = true; p.canChooseDirectories = true; p.canChooseFiles = true
+                    p.allowedContentTypes = [.image]
+                    if p.runModal() == .OK { wall.importImages(p.urls.flatMap(RootView.expand)) }
+                }
+                Button("刷新封面墙") { wall.reload() }
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+    }
+}
+
+/// 主窗口右上角的齿轮, 点击弹出设置
+struct SettingsButton: View {
+    @ObservedObject var display: DisplayController
+    @ObservedObject var wall: WallModel
+    @State private var show = false
+    @State private var hover = false
+    var body: some View {
+        Button { show.toggle() } label: {
+            Image(systemName: "gearshape.fill").font(.system(size: 16)).foregroundStyle(.white)
+                .padding(10).background(Circle().fill(.black.opacity(hover ? 0.5 : 0.25)))
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .opacity(hover || show ? 1 : 0.5)
+        .animation(.easeOut(duration: 0.2), value: hover)
+        .popover(isPresented: $show, arrowEdge: .bottom) { SettingsView(display: display, wall: wall) }
+        .padding(16)
+        .help("设置")
+    }
+}

@@ -34,7 +34,10 @@ final class Core {
             w.isReleasedWhenClosed = false
             w.minSize = NSSize(width: 720, height: 450)
             w.backgroundColor = .black
-            w.contentView = NSHostingView(rootView: RootView(model: model, music: model.music, wall: wall))
+            w.contentView = NSHostingView(rootView: ZStack(alignment: .topTrailing) {
+                RootView(model: model, music: model.music, wall: wall)
+                SettingsButton(display: display, wall: wall)
+            })
             w.center()
             mainWindow = w
             NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
