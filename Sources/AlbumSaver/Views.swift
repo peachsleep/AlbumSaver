@@ -139,8 +139,11 @@ struct DesktopScrim: View {
             EllipticalGradient(colors: [.clear, .black.opacity(0.5)], center: .center,
                                startRadiusFraction: 0.4, endRadiusFraction: 1.0)
             VStack(spacing: 0) {
-                LinearGradient(colors: [.black.opacity(0.6), .clear], startPoint: .top, endPoint: .bottom)
-                    .frame(height: insets.top + 110)
+                // 顶部渐变到菜单栏壁纸的深色(040507), 与菜单栏无缝衔接
+                LinearGradient(stops: [.init(color: Color(red: 4/255, green: 5/255, blue: 7/255), location: 0),
+                                       .init(color: Color(red: 4/255, green: 5/255, blue: 7/255).opacity(0.85), location: 0.3),
+                                       .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: insets.top + 160)
                 Spacer(minLength: 0)
                 LinearGradient(colors: [.clear, .black.opacity(0.65)], startPoint: .top, endPoint: .bottom)
                     .frame(height: insets.bottom + 140)

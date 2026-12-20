@@ -98,7 +98,7 @@ final class DisplayController: ObservableObject {
         guard let core else { return }
         if tintMenuBar, shown == .desktop {
             // 只在进入时换一次固定的深色壁纸(让菜单栏文字保持白色), 颜色变化交给色条动画
-            if !tint.active { tint.apply(colors: Array(repeating: Color(red: 0.04, green: 0.05, blue: 0.07), count: 9), darken: 0) }
+            if !tint.active { tint.apply(colors: Array(repeating: Color(red: 0.016, green: 0.02, blue: 0.027), count: 9), darken: 0) }
         } else if tint.active { tint.restoreIfNeeded() }
     }
 
@@ -178,22 +178,6 @@ final class DisplayController: ObservableObject {
             w.setFrame(screen.frame, display: true)
             w.orderFrontRegardless()
             windows.append(w)
-            // 菜单栏始终可见时, 在它上方放一条半透明渐变色条(菜单栏自动隐藏时不需要)
-            let barH = f.maxY - vf.maxY
-            if kind == .desktop, tintMenuBar, barH > 5 {
-                let sw = SaverWindow(contentRect: NSRect(x: f.minX, y: f.maxY - barH, width: f.width, height: barH),
-                                     styleMask: .borderless, backing: .buffered, defer: false, screen: screen)
-                sw.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
-                sw.isOpaque = false; sw.backgroundColor = .clear; sw.hasShadow = false
-                sw.isReleasedWhenClosed = false; sw.ignoresMouseEvents = true
-                sw.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-                let h = NSHostingView(rootView: MenuBarStrip(model: core.model))
-                h.frame = CGRect(origin: .zero, size: CGSize(width: f.width, height: barH))
-                sw.contentView = h
-                sw.setFrame(NSRect(x: f.minX, y: f.maxY - barH, width: f.width, height: barH), display: true)
-                sw.orderFrontRegardless()
-                strips.append(sw)
-            }
         }
         if kind == .desktop { scheduleTint() }
         NSLog("AS display show \(kind) windows=\(windows.count) strips=\(strips.count) level=\(level.rawValue) frames=\(windows.map { $0.frame }) screens=\(NSScreen.screens.map { $0.frame })")
