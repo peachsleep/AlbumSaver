@@ -1,0 +1,78 @@
+import SwiftUI
+import AppKit
+
+@MainActor
+final class WallModel: ObservableObject {
+    @Published var covers: [Cover] = []
+    @Published var loading = false
+    private let lib = CoverLibrary()
+
+    func reload() {
+        guard !loading else { return }
+        loading = true
+        NSLog("AS wall reload begin")
+        Task {
+            // 先显示上传图和已缓存的，再逐步补齐
+            let cs = await lib.load()
+            self.covers = cs
+            NSLog("AS wall loaded \(cs.count) covers; by source: \(Dictionary(grouping: cs, by: \.source).mapValues(\.count))")
+            self.loading = false
+        }
+    }
+    func importImages(_ urls: [URL]) {
+        Task { _ = await lib.importImages(urls); self.loading = false; self.reload() }
+    }
+}
+
+struct CoverWallView: View {
+    @ObservedObject var wall: WallModel
+    @State private var start = Date()
+    static func coprimeStride(_ n: Int) -> Int {
+        func gcd(_ a: Int, _ b: Int) -> Int { b == 0 ? a : gcd(b, a % b) }
+        var s = 5
+        while gcd(s, max(n, 1)) != 1 { s += 1 }
+        return s
+    }
+    var body: some View {
+        GeometryReader { geo in
+            let rows = max(3, Int((geo.size.height / 260).rounded()))
+            let tile = geo.size.height / CGFloat(rows)
+            let gap = tile * 0.06
+            ZStack {
+                Color.black
+                if wall.covers.isEmpty {
+                    Text(wall.loading ? "正在加载封面…" : "没有可用封面").foregroundStyle(.white.opacity(0.5))
+                } else {
+                    let cs = wall.covers
+                    let stride = Self.coprimeStride(cs.count)
+                    TimelineView(.animation(minimumInterval: 1.0 / 30)) { tl in
+                        let t = tl.date.timeIntervalSince(start)
+                        Canvas { ctx, size in
+                            let perRow = Int(ceil(size.width / tile)) + 2
+                            for r in 0..<rows {
+                                let speed = (12.0 + Double(r % 3) * 7) * (r % 2 == 0 ? 1 : -1) * Double(tile / 260)
+                                let loopW = CGFloat(perRow) * tile
+                                var off = CGFloat(t * speed).truncatingRemainder(dividingBy: loopW)
+                                if off < 0 { off += loopW }
+                                for k in 0..<perRow {
+                                    let x = CGFloat(k) * tile - off
+                                    let xw = x < -tile ? x + loopW : x
+                                    let idx = ((r * 7 + k) * stride + r * 3) % cs.count
+                                    guard let sym = ctx.resolveSymbol(id: idx) else { continue }
+                                    ctx.draw(sym, in: CGRect(x: xw + gap / 2, y: CGFloat(r) * tile + gap / 2,
+                                                             width: tile - gap, height: tile - gap))
+                                }
+                            }
+                        } symbols: {
+                            ForEach(Array(cs.enumerated()), id: \.offset) { i, c in
+                                Image(nsImage: c.image).resizable().frame(width: 240, height: 240).tag(i)
+                            }
+                        }
+                    }
+                    .overlay(Color.black.opacity(0.18))
+                }
+            }
+        }
+        .ignoresSafeArea()
+    }
+}

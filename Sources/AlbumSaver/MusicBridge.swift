@@ -1,0 +1,143 @@
+import Foundation
+import AppKit
+
+struct TrackInfo: Equatable {
+    var name: String, artist: String, album: String, duration: Double
+    var key: String { "\(name)|\(artist)|\(album)" }
+    var albumKey: String { "\(artist)|\(album)" }
+}
+
+@MainActor
+final class MusicBridge: ObservableObject {
+    @Published var track: TrackInfo?
+    @Published var playing = false
+    @Published var volume: Double = 50
+    var adjustingVolume = false
+    @Published var artwork: NSImage?
+    @Published var artworkKey = ""
+    private var fetchingKey = ""
+    private var attempts: [String: Int] = [:]
+    private(set) var basePosition: Double = 0
+    private(set) var baseTime = Date()
+    private var timer: Timer?
+    private var busy = false
+
+    var position: Double {
+        playing ? basePosition + Date().timeIntervalSince(baseTime) : basePosition
+    }
+
+    func start() {
+        poll()
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.poll() }
+        }
+        DistributedNotificationCenter.default().addObserver(
+            forName: .init("com.apple.Music.playerInfo"), object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.poll() }
+        }
+    }
+
+    private static let infoScript = """
+    if application "Music" is not running then return {"off"}
+    set sysVol to output volume of (get volume settings)
+    tell application "Music"
+      set pstate to player state as text
+      if pstate is "stopped" then return {pstate}
+      try
+        set t to current track
+        return {pstate, name of t, artist of t, album of t, duration of t, player position, sysVol}
+      on error
+        return {"stopped"}
+      end try
+    end tell
+    """
+
+    private static let artScript = """
+    tell application "Music"
+      try
+        set t to current track
+        return {artist of t, album of t, raw data of artwork 1 of t}
+      on error
+        return {}
+      end try
+    end tell
+    """
+
+    private nonisolated static func run(_ src: String) -> NSAppleEventDescriptor? {
+        var err: NSDictionary?
+        let r = NSAppleScript(source: src)?.executeAndReturnError(&err)
+        if let err { NSLog("AppleScript error: \(err)") }
+        return r
+    }
+
+    func command(_ cmd: String) {
+        Task.detached {
+            _ = Self.run("if application \"Music\" is running then tell application \"Music\" to \(cmd)")
+            await MainActor.run { self.poll() }
+        }
+    }
+    func next() { command("next track") }
+    func previous() { command("previous track") }
+    func togglePlay() {
+        basePosition = position; baseTime = Date(); playing.toggle()
+        command("playpause")
+    }
+    func seek(to s: Double) {
+        basePosition = s; baseTime = Date()
+        command("set player position to \(s)")
+    }
+    func setVolume(_ v: Double) {
+        volume = v
+        Task.detached {
+            _ = Self.run("set volume output volume \(Int(v))")
+        }
+    }
+
+    func poll() {
+        guard !busy else { return }
+        busy = true
+        Task.detached {
+            let d = Self.run(Self.infoScript)
+            await MainActor.run { self.apply(d) }
+        }
+    }
+
+    private func apply(_ d: NSAppleEventDescriptor?) {
+        busy = false
+        guard let d, d.numberOfItems >= 1, let pstate = d.atIndex(1)?.stringValue else { return }
+        guard pstate == "playing" || pstate == "paused", d.numberOfItems >= 7 else {
+            playing = false; return
+        }
+        let t = TrackInfo(name: d.atIndex(2)?.stringValue ?? "",
+                          artist: d.atIndex(3)?.stringValue ?? "",
+                          album: d.atIndex(4)?.stringValue ?? "",
+                          duration: d.atIndex(5)?.doubleValue ?? 0)
+        basePosition = d.atIndex(6)?.doubleValue ?? 0
+        if !adjustingVolume { volume = d.atIndex(7)?.doubleValue ?? volume }
+        baseTime = Date()
+        playing = (pstate == "playing")
+        if t != track { track = t }
+        if artworkKey != t.albumKey, fetchingKey != t.albumKey, attempts[t.albumKey, default: 0] < 6 { fetchArtwork(for: t.albumKey) }
+    }
+
+    private func fetchArtwork(for key: String) {
+        fetchingKey = key
+        attempts[key, default: 0] += 1
+        Task.detached {
+            let d = Self.run(Self.artScript)
+            var gotKey = "", img: NSImage?
+            if let d, d.numberOfItems >= 3 {
+                gotKey = "\(d.atIndex(1)?.stringValue ?? "")|\(d.atIndex(2)?.stringValue ?? "")"
+                if let data = d.atIndex(3)?.data, !data.isEmpty { img = NSImage(data: data) }
+            }
+            await MainActor.run {
+                self.fetchingKey = ""
+                // 只接受与请求专辑一致的封面;失败或已切歌则下一次轮询自动重试
+                if gotKey == key, let img {
+                    self.artwork = img
+                    self.artworkKey = key
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,245 @@
+import SwiftUI
+import AppKit
+
+@MainActor
+final class Model: ObservableObject {
+    let music = MusicBridge()
+    let lyricsService = LyricsService()
+    @Published var lyrics: [LyricLine] = []
+    @Published var colors: [Color] = Palette.fallback
+    @Published var currentIndex = 0
+    @Published var fade = 0.0   // 0=正常，1=曲末收敛
+    private var lyricsKey = ""
+    private var colorKey = ""
+    private var tick: Timer?
+
+    func start() {
+        music.start()
+        tick = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.update() }
+        }
+    }
+
+    private func update() {
+        if let t = music.track, music.artworkKey != colorKey, let img = music.artwork {
+            colorKey = music.artworkKey
+            let c = Palette.mesh(from: img)
+            withAnimation(.easeInOut(duration: 3)) { colors = c }
+        }
+        if let t = music.track, t.key != lyricsKey {
+            lyricsKey = t.key
+            lyrics = []; currentIndex = 0
+            Task { let l = await lyricsService.lyrics(for: t)
+                if self.lyricsKey == t.key { withAnimation { self.lyrics = l } } }
+        }
+        let pos = music.position + 0.15
+        var idx = 0
+        for (i, l) in lyrics.enumerated() where l.time <= pos { idx = i }
+        if idx != currentIndex { currentIndex = idx }
+        if let t = music.track, t.duration > 0 {
+            let remain = t.duration - pos
+            let f = remain < 6 ? 1 - max(0, remain) / 6 : 0
+            if abs(f - fade) > 0.02 { withAnimation(.linear(duration: 0.2)) { fade = f * 0.35 } }
+        }
+    }
+}
+
+struct MeshBackground: View {
+    let colors: [Color]
+    @State private var t: Double = 0
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30)) { tl in
+            let s = tl.date.timeIntervalSinceReferenceDate
+            let w = { (i: Double) in Float(sin(s * 0.2 + i) * 0.08) }
+            MeshGradient(width: 3, height: 3, points: [
+                [0, 0], [0.5 + w(1), 0], [1, 0],
+                [0, 0.5 + w(2)], [0.5 + w(3), 0.5 + w(4)], [1, 0.5 + w(5)],
+                [0, 1], [0.5 + w(6), 1], [1, 1]
+            ], colors: colors)
+        }
+        .ignoresSafeArea()
+    }
+}
+
+struct ThinSlider: View {
+    let value: Double          // 0...1
+    var onChange: (Double) -> Void
+    var onEnd: (Double) -> Void
+    var height: CGFloat = 5
+    @State private var dragging = false
+    var body: some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.25))
+                Capsule().fill(.white.opacity(0.9)).frame(width: max(0, min(1, value)) * g.size.width)
+            }
+            .frame(height: dragging ? height * 1.6 : height)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { dragging = true; onChange(min(1, max(0, $0.location.x / g.size.width))) }
+                .onEnded { dragging = false; onEnd(min(1, max(0, $0.location.x / g.size.width))) })
+            .animation(.easeOut(duration: 0.15), value: dragging)
+        }
+        .frame(height: 18)
+    }
+}
+
+struct ControlsView: View {
+    @ObservedObject var music: MusicBridge
+    let sc: CGFloat
+    @State private var dragProgress: Double?
+    private func fmt(_ s: Double) -> String {
+        let t = Int(max(0, s)); return String(format: "%d:%02d", t / 60, t % 60)
+    }
+    var body: some View {
+        VStack(spacing: 10 * sc) {
+            TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                let dur = max(music.track?.duration ?? 1, 1)
+                let pos = min(dur, music.position)
+                let p = dragProgress ?? pos / dur
+                VStack(spacing: 2) {
+                    ThinSlider(value: p, onChange: { dragProgress = $0 },
+                               onEnd: { music.seek(to: $0 * dur); dragProgress = nil })
+                    HStack {
+                        Text(fmt(p * dur)); Spacer(); Text("-" + fmt(dur - p * dur))
+                    }
+                    .font(.system(size: max(10, 12 * sc)).monospacedDigit()).opacity(0.6)
+                }
+            }
+            HStack(spacing: 28 * sc) {
+                Button { music.previous() } label: { Image(systemName: "backward.fill") }
+                Button { music.togglePlay() } label: {
+                    Image(systemName: music.playing ? "pause.fill" : "play.fill").frame(width: 30 * sc)
+                }
+                .font(.system(size: 30 * sc))
+                Button { music.next() } label: { Image(systemName: "forward.fill") }
+            }
+            .font(.system(size: 22 * sc))
+            .buttonStyle(.plain)
+            HStack(spacing: 8) {
+                Image(systemName: "speaker.fill").font(.system(size: max(10, 12 * sc))).opacity(0.7)
+                ThinSlider(value: music.volume / 100,
+                           onChange: { music.adjustingVolume = true; music.setVolume($0 * 100) },
+                           onEnd: { music.setVolume($0 * 100); music.adjustingVolume = false })
+                Image(systemName: "speaker.wave.3.fill").font(.system(size: max(10, 12 * sc))).opacity(0.7)
+            }
+        }
+        .foregroundStyle(.white)
+    }
+}
+
+struct NowPlayingView: View {
+    @ObservedObject var m: Model
+    @ObservedObject var music: MusicBridge
+    var showControls = true
+
+    var body: some View {
+        GeometryReader { geo in
+            // 固定设计稿(基准 1440x900)整体缩放: 窗口拖动时文字不重新换行、不重新测量, 因此不会抖动
+            let sc = max(0.3, min(1.0, min(geo.size.width / 1440, geo.size.height / 900)))
+            let wd = geo.size.width / sc, hd = geo.size.height / sc
+            ZStack {
+                MeshBackground(colors: m.colors)
+                Color.black.opacity(0.25 + m.fade)
+                content(width: wd, height: hd)
+                    .frame(width: wd, height: hd)
+                    .scaleEffect(sc)
+                    .frame(width: geo.size.width, height: geo.size.height)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+    }
+
+    private func content(width: CGFloat, height: CGFloat) -> some View {
+        // 歌词栏宽度按 20pt 一档取整, 只有窗口比 16:10 更宽时才变宽, 拖动时极少重新换行
+        let lw = min(900, max(520, floor((width - 160 - 520 - 80) / 20) * 20))
+        return HStack(alignment: .center, spacing: 80) {
+            VStack(alignment: .leading, spacing: 24) {
+                ZStack(alignment: .leading) {
+                    if let img = music.artwork {
+                        Image(nsImage: img).resizable().aspectRatio(contentMode: .fit)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                            .shadow(color: .black.opacity(0.5), radius: 40, y: 20)
+                            .id(music.artworkKey)
+                            .transition(.opacity)
+                    }
+                }
+                .animation(.easeInOut(duration: 1.5), value: music.artworkKey)
+                .frame(width: 520, height: 520, alignment: .leading)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(music.track?.name ?? "未在播放")
+                        .font(.system(size: 28, weight: .bold)).lineLimit(2)
+                    Text(music.track?.artist ?? "")
+                        .font(.system(size: 20)).opacity(0.7).lineLimit(1)
+                }
+                .foregroundStyle(.white)
+                .frame(width: 520, alignment: .leading)
+                if showControls { ControlsView(music: music, sc: 1).frame(width: 520).transition(.opacity) }
+            }
+            .frame(width: 520)
+            LyricsView(lines: m.lyrics, index: m.currentIndex, scale: 1)
+                .frame(width: lw, height: height - 120)
+        }
+        .frame(width: width, height: height)
+    }
+}
+
+struct LineHeightKey: PreferenceKey {
+    static var defaultValue: [Int: CGFloat] = [:]
+    static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { $1 })
+    }
+}
+
+struct LyricsView: View {
+    let lines: [LyricLine]
+    let index: Int
+    var scale: CGFloat = 1
+    @State private var heights: [Int: CGFloat] = [:]
+    private var spacing: CGFloat { 30 * scale }
+
+    private func tops() -> [CGFloat] {
+        var y: CGFloat = 0
+        return lines.map { l in
+            defer { y += (heights[l.id] ?? 60) + spacing }
+            return y
+        }
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let tops = tops()
+            let cur = min(max(index, 0), max(lines.count - 1, 0))
+            let curMid = lines.isEmpty ? 0 : tops[cur] + (heights[cur] ?? 60) / 2
+            let base = geo.size.height * 0.42 - curMid
+            ZStack(alignment: .topLeading) {
+                ForEach(lines) { l in
+                    let d = l.id - index
+                    VStack(alignment: .leading, spacing: 6 * scale) {
+                        Text(l.text.isEmpty ? "♪" : l.text)
+                            .font(.system(size: 36 * scale, weight: .bold))
+                        if let tr = l.translation, !tr.isEmpty {
+                            Text(tr).font(.system(size: 20 * scale, weight: .medium))
+                        }
+                    }
+                    .foregroundStyle(.white)
+                    .frame(width: geo.size.width, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background(GeometryReader { g in
+                        Color.clear.preference(key: LineHeightKey.self, value: [l.id: g.size.height])
+                    })
+                    .opacity(d == 0 ? 1 : (abs(d) > 6 ? 0 : 0.38))
+                    .offset(y: tops[l.id] + base)
+                    .animation(.spring(response: 0.7, dampingFraction: 0.88)
+                        .delay(d >= 0 ? Double(min(d, 6)) * 0.05 : 0), value: index)
+                    .animation(.easeInOut(duration: 0.5), value: d == 0)
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+            .clipped()
+            .onPreferenceChange(LineHeightKey.self) { heights = $0 }
+        }
+        .allowsHitTesting(false)
+    }
+}
