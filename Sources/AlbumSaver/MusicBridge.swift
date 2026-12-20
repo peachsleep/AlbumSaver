@@ -11,6 +11,7 @@ struct TrackInfo: Equatable {
 final class MusicBridge: ObservableObject {
     @Published var track: TrackInfo?
     @Published var playing = false
+    @Published var musicRunning = false
     @Published var volume: Double = 50
     var adjustingVolume = false
     @Published var artwork: NSImage?
@@ -105,6 +106,8 @@ final class MusicBridge: ObservableObject {
     private func apply(_ d: NSAppleEventDescriptor?) {
         busy = false
         guard let d, d.numberOfItems >= 1, let pstate = d.atIndex(1)?.stringValue else { return }
+        let running = pstate != "off"
+        if musicRunning != running { musicRunning = running }
         guard pstate == "playing" || pstate == "paused", d.numberOfItems >= 7 else {
             playing = false; return
         }

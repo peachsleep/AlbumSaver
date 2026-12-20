@@ -16,6 +16,7 @@ cat > $APP/Contents/Info.plist <<P
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSAppleEventsUsageDescription</key><string>读取 Music 正在播放的曲目和封面</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>LSUIElement</key><true/>
 </dict></plist>
 P
 codesign --force --sign - $APP

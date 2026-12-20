@@ -1,0 +1,178 @@
+import SwiftUI
+import AppKit
+import Combine
+import ServiceManagement
+
+enum DisplayMode: String, CaseIterable {
+    case desktop = "桌面层(壁纸)"
+    case overlay = "全屏盖住"
+    case off = "关闭自动显示"
+}
+
+final class SaverWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+@MainActor
+final class Core {
+    static let shared = Core()
+    let model = Model()
+    let wall = WallModel()
+    let display = DisplayController()
+    private var started = false
+    func start() {
+        guard !started else { return }
+        started = true
+        model.start(); wall.reload()
+        display.start(core: self)
+    }
+}
+
+@MainActor
+final class DisplayController: ObservableObject {
+    @AppStorage("displayModeV2") var modeRaw = DisplayMode.desktop.rawValue
+    @AppStorage("idleMinutes") var idleMinutes = 5
+    @AppStorage("autoSaver") var autoSaver = true
+    var mode: DisplayMode { DisplayMode(rawValue: modeRaw) ?? .desktop }
+
+    private enum Shown { case none, desktop, overlay }
+    private var shown = Shown.none
+    private var windows: [NSWindow] = []
+    private weak var core: Core?
+    private var bag = Set<AnyCancellable>()
+    private var wasPlaying = false
+    private var dismissed = false
+    private var overlayStart = Date()
+    private var monitors: [Any] = []
+    private var moved: CGFloat = 0
+    private var idleTimer: Timer?
+
+    func start(core: Core) {
+        self.core = core
+        let m = core.model.music
+        Publishers.CombineLatest(m.$musicRunning, m.$playing)
+            .sink { [weak self] _, _ in DispatchQueue.main.async { self?.evaluate() } }
+            .store(in: &bag)
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.rebuild() }
+        }
+        idleTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkIdle() }
+        }
+        evaluate()
+    }
+
+    /// 菜单里改了模式后调用
+    func modeChanged() { dismissed = false; evaluate() }
+
+    func evaluate() {
+        guard let core else { return }
+        let m = core.model.music
+        let playing = m.playing, running = m.musicRunning
+        defer { wasPlaying = playing }
+        if shown == .overlay {
+            if !playing && mode == .overlay { dismissed = false }
+            return   // 全屏盖住期间只由用户操作退出
+        }
+        switch mode {
+        case .off: hide()
+        case .desktop: running ? show(.desktop) : hide()
+        case .overlay:
+            if !playing { dismissed = false }
+            if playing && !wasPlaying && !dismissed { show(.overlay) }
+            else if shown == .desktop { hide() }
+        }
+    }
+
+    func showOverlayNow() { show(.overlay) }
+
+    private func checkIdle() {
+        guard autoSaver, shown != .overlay else { return }
+        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+        if idle >= Double(idleMinutes * 60) { show(.overlay) }
+    }
+
+    private func rebuild() {
+        let s = shown
+        guard s != .none else { return }
+        shown = .none; closeWindows(); show(s)
+    }
+
+    private func closeWindows() {
+        windows.forEach { $0.orderOut(nil) }
+        windows = []
+    }
+
+    private func hide() {
+        guard shown != .none else { return }
+        closeWindows(); shown = .none
+        removeMonitors()
+    }
+
+    private func show(_ kind: Shown) {
+        guard let core, kind != .none, shown != kind else { return }
+        closeWindows(); removeMonitors()
+        shown = kind
+        let level: NSWindow.Level = kind == .desktop
+            ? NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) + 1)
+            : .screenSaver
+        for screen in NSScreen.screens {
+            let w = SaverWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false, screen: screen)
+            w.level = level
+            w.isOpaque = true
+            w.backgroundColor = .black
+            w.hasShadow = false
+            w.isReleasedWhenClosed = false
+            w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+            w.ignoresMouseEvents = (kind == .desktop)
+            let host = NSHostingView(rootView: RootView(model: core.model, music: core.model.music, wall: core.wall, showControls: false))
+            host.frame = CGRect(origin: .zero, size: screen.frame.size)
+            w.contentView = host
+            w.setFrame(screen.frame, display: true)
+            w.orderFrontRegardless()
+            windows.append(w)
+        }
+        NSLog("AS display show \(kind) windows=\(windows.count) level=\(level.rawValue)")
+        if kind == .overlay { beginOverlay() }
+    }
+
+    private func beginOverlay() {
+        overlayStart = Date(); moved = 0
+        NSCursor.hide()
+        NSApp.activate(ignoringOtherApps: true)
+        windows.first?.makeKey()
+        let handler: (NSEvent) -> Bool = { [weak self] e in
+            guard let self, Date().timeIntervalSince(self.overlayStart) > 1.0 else { return false }
+            if e.type == .mouseMoved {
+                self.moved += abs(e.deltaX) + abs(e.deltaY)
+                return self.moved > 8
+            }
+            return true
+        }
+        let mask: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel, .mouseMoved]
+        if let l = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] e in
+            if handler(e) { Task { @MainActor in self?.dismissOverlay() }; return nil }
+            return e
+        }) { monitors.append(l) }
+        if let g = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .scrollWheel, .mouseMoved, .keyDown], handler: { [weak self] e in
+            if handler(e) { Task { @MainActor in self?.dismissOverlay() } }
+        }) { monitors.append(g) }
+    }
+
+    func dismissOverlay() {
+        guard shown == .overlay else { return }
+        NSLog("AS display dismiss overlay")
+        NSCursor.unhide()
+        dismissed = true
+        closeWindows(); shown = .none
+        removeMonitors()
+        evaluate()
+    }
+
+    private func removeMonitors() {
+        monitors.forEach { NSEvent.removeMonitor($0) }
+        monitors = []
+    }
+}
