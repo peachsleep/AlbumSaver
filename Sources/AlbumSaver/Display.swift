@@ -94,9 +94,9 @@ final class DisplayController: ObservableObject {
             Task { @MainActor in self?.screensMaybeChanged() }
         }
         // 上次异常退出时壁纸可能已被换过: 仍需要深色壁纸则沿用(避免先还原再替换造成闪亮), 否则还原
-        if tintMenuBar, mode == .desktop, UserDefaults.standard.dictionary(forKey: "originalWallpapers") != nil {
-            tint.adoptExisting()
-        } else { tint.restoreIfNeeded() }
+        if tint.currentIsTinted() {
+            if tintMenuBar, mode == .desktop { tint.adoptExisting() } else { tint.restoreIfNeeded() }
+        }
         for sig in [SIGTERM, SIGINT, SIGHUP] {
             signal(sig, SIG_IGN)
             let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
@@ -125,7 +125,7 @@ final class DisplayController: ObservableObject {
         let hasWindows = !windows.isEmpty
         controls.detach()
         removeMonitors()
-        if tint.active { tint.restoreIfNeeded() }
+        if tint.needsRestore { tint.restoreIfNeeded() }
         guard hasWindows else { completion(); return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
             self.closeWindows(duration: 1.6)
@@ -164,18 +164,18 @@ final class DisplayController: ObservableObject {
         }
     }
     func syncTint() {
-        guard let core else { return }
+        guard let core, !shuttingDown else { return }
         if tintMenuBar, shown == .desktop {
             // 只在进入时换一次固定的深色壁纸(让菜单栏文字保持白色), 颜色变化交给色条动画
             if !tint.active { tint.apply(colors: Array(repeating: Color(red: 0.016, green: 0.02, blue: 0.027), count: 9), darken: 0) }
-        } else if tint.active { tint.restoreIfNeeded() }
+        } else if tint.needsRestore { tint.restoreIfNeeded() }
     }
 
     /// 菜单里改了模式后调用
     func modeChanged() { dismissed = false; evaluate() }
 
     func evaluate() {
-        guard let core else { return }
+        guard let core, !shuttingDown else { return }
         let m = core.model.music
         let playing = m.playing, running = m.musicRunning
         defer { wasPlaying = playing }

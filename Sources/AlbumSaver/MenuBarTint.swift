@@ -18,7 +18,7 @@ final class MenuBarTint {
     private let backupURL = Dirs.make(.applicationSupportDirectory, "wallpaper-backup").appendingPathComponent("Index.plist")
 
     /// 解析 Index.plist: 当前桌面是否正在使用我们生成的渐变图(只看当前选中的壁纸, 不看文件里的残留字符串)
-    private func currentIsTinted() -> Bool {
+    func currentIsTinted() -> Bool {
         guard let data = try? Data(contentsOf: indexURL),
               let d = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               let displays = d["Displays"] as? [String: Any] else { return false }
@@ -52,6 +52,7 @@ final class MenuBarTint {
         return true
     }
 
+    var needsRestore: Bool { active || currentIsTinted() }
     func adoptExisting() { active = true; NSLog("AS tint adopted existing") }
 
     func restoreIfNeeded() {
