@@ -55,7 +55,7 @@ final class MenuBarTint {
     var needsRestore: Bool { active || currentIsTinted() }
     /// 菜单栏颜色由 Dock 进程缓存, 换壁纸后不会自己刷新, 需要让 Dock 重载(窗口已盖住桌面, 不会被看到)
     private func refreshMenuBar() {
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.8) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.25) {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
             p.arguments = ["Dock"]

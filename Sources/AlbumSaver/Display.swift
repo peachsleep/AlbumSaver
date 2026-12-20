@@ -277,7 +277,8 @@ final class DisplayController: ObservableObject {
         }
         if kind == .desktop {
             // 等窗口完全淡入盖住桌面后, 才在下面换壁纸, 避免屏幕先突然变暗
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6 + 1.8 + 0.2) { [weak self] in
+            // 窗口淡入到约一半不透明时(0.6s 延迟 + 0.9s)就换壁纸, 此时桌面已被明显遮挡, 顶部更早变对
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6 + 0.9) { [weak self] in
                 guard let self, self.shown == .desktop else { return }
                 self.syncTint()
             }
