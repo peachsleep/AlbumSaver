@@ -12,6 +12,8 @@ enum DisplayMode: String, CaseIterable {
 final class SaverWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+    // 默认会把窗口挤到菜单栏下面, 导致顶栏露出原壁纸; 这里允许盖住整个屏幕
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
 @MainActor
@@ -138,7 +140,7 @@ final class DisplayController: ObservableObject {
             w.orderFrontRegardless()
             windows.append(w)
         }
-        NSLog("AS display show \(kind) windows=\(windows.count) level=\(level.rawValue)")
+        NSLog("AS display show \(kind) windows=\(windows.count) level=\(level.rawValue) frames=\(windows.map { $0.frame }) screens=\(NSScreen.screens.map { $0.frame })")
         if kind == .overlay { beginOverlay() }
     }
 

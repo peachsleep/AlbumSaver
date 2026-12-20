@@ -164,19 +164,13 @@ struct NowPlayingView: View {
             MeshBackground(colors: m.colors)
             Color.black.opacity((desk ? 0.42 : 0.25) + m.fade)
             GeometryReader { geo in
-                // 固定设计稿(基准 1440x900)整体缩放: 窗口拖动时文字不重新换行、不重新测量, 因此不会抖动
-                let sc = max(0.3, min(1.0, min(geo.size.width / 1440, geo.size.height / 900)))
-                let wd = geo.size.width / sc, hd = geo.size.height / sc
-                content(width: wd, height: hd)
-                    .frame(width: wd, height: hd)
+                // 以整个屏幕/窗口为准: 设计稿 1440x900 整体缩放, 内容组放在正中
+                let sc = max(0.3, min(1.0, min(geo.size.width / 1440, geo.size.height / 900))) * 0.82
+                content(width: 1100, height: 900)
+                    .frame(width: 1100, height: 900)
                     .scaleEffect(sc)
-                    .frame(width: geo.size.width, height: geo.size.height)
+                    .frame(width: geo.size.width, height: geo.size.height, alignment: .center)
             }
-            // 桌面模式: 只避开菜单栏和 Dock, 左右严格居中
-            .padding(.top, insets.top + (desk ? 24 : 0))
-            .padding(.bottom, insets.bottom + (desk ? 24 : 0))
-            .padding(.leading, insets.leading)
-            .padding(.trailing, insets.trailing)
             if desk { DesktopScrim(insets: insets) }
         }
     }
@@ -184,7 +178,8 @@ struct NowPlayingView: View {
     private func content(width: CGFloat, height: CGFloat) -> some View {
         // 歌词栏宽度按 20pt 一档取整, 只有窗口比 16:10 更宽时才变宽, 拖动时极少重新换行
         // 歌词栏占满封面右侧的剩余宽度(上限 900); 整组内容在可用区域内水平居中
-        let lw = min(900, max(520, width - 160 - 520 - 80))
+        // 整组内容(封面 + 间距 + 歌词栏)固定为 1100 设计点宽, 在整个屏幕正中。歌词栏固定宽度, 不随歌词内容变化
+        let lw: CGFloat = 500
         return HStack(alignment: .center, spacing: 80) {
             VStack(alignment: .leading, spacing: 24) {
                 ZStack(alignment: .leading) {
@@ -217,7 +212,6 @@ struct NowPlayingView: View {
                                              .init(color: .black, location: 0.88), .init(color: .clear, location: 1)],
                                      startPoint: .top, endPoint: .bottom))
         }
-        .frame(width: 520 + 80 + lw)
         .frame(width: width, height: height, alignment: .center)
     }
 }
