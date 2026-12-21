@@ -7,6 +7,8 @@ import Combine
 final class WallModel: ObservableObject {
     @Published var covers: [Cover] = []
     @Published var loading = false
+    /// 正在完整刷新封面墙(设置里刷新/换平台自动刷新), 用于界面显示等待反馈
+    @Published var refreshing = false
     private let lib = CoverLibrary()
     private let settings = WallSettings.shared
     private var loadTask: Task<Void, Never>?
@@ -24,7 +26,7 @@ final class WallModel: ObservableObject {
     func loadIfNeeded() {
         guard covers.isEmpty, !loading else { return }
         let running = WallSettings.runningPlatforms()
-        startLoad(order: WallSettings.effectiveOrder(base: settings.order, activePlatform: music?.activePlatform, running: running),
+        startLoad(order: WallSettings.effectiveOrder(base: settings.baseOrder, activePlatform: music?.activePlatform, running: running),
                   boosted: WallSettings.boostedSources(activePlatform: music?.activePlatform, running: running),
                   fullRefresh: false)
     }
@@ -32,7 +34,7 @@ final class WallModel: ObservableObject {
     /// 手动刷新(设置页按钮 / 导入图片后): 按当前有效顺序重新取一次封面
     func reload() {
         let running = WallSettings.runningPlatforms()
-        startLoad(order: WallSettings.effectiveOrder(base: settings.order, activePlatform: music?.activePlatform, running: running),
+        startLoad(order: WallSettings.effectiveOrder(base: settings.baseOrder, activePlatform: music?.activePlatform, running: running),
                   boosted: WallSettings.boostedSources(activePlatform: music?.activePlatform, running: running),
                   fullRefresh: true)
     }
@@ -64,7 +66,7 @@ final class WallModel: ObservableObject {
 
     private func platformContextChanged(active: MusicPlatform?) {
         let running = WallSettings.runningPlatforms()
-        let newOrder = WallSettings.effectiveOrder(base: settings.order, activePlatform: active, running: running)
+        let newOrder = WallSettings.effectiveOrder(base: settings.baseOrder, activePlatform: active, running: running)
         let newBoosted = WallSettings.boostedSources(activePlatform: active, running: running)
         guard newOrder != currentOrder || newBoosted != currentBoosted else { return }
         guard !covers.isEmpty || loading else {
@@ -95,6 +97,7 @@ final class WallModel: ObservableObject {
     private func startLoad(order: [WallSource], boosted: Set<WallSource>, fullRefresh: Bool) {
         if loading && !fullRefresh { return }
         loading = true
+        refreshing = fullRefresh
         loadGeneration += 1
         let gen = loadGeneration
         loadTask?.cancel()
@@ -116,6 +119,7 @@ final class WallModel: ObservableObject {
                 self.sourceCounts = Dictionary(grouping: cs, by: \.source).mapValues(\.count)
                 NSLog("AS wall refreshed \(cs.count) covers; by source: \(self.summary(cs))")
                 self.loading = false
+                self.refreshing = false
                 self.loadTask = nil
                 return
             }
@@ -145,6 +149,7 @@ final class WallModel: ObservableObject {
             self.sourceCounts = Dictionary(grouping: cs, by: \.source).mapValues(\.count)
             NSLog("AS wall loaded \(cs.count) covers; by source: \(self.summary(cs))")
             self.loading = false
+            self.refreshing = false
             self.loadTask = nil
         }
     }
@@ -190,13 +195,32 @@ struct CoverWallView: View {
         ZStack {
             Color.black
             if wall.covers.isEmpty {
-                Text(wall.loading ? "正在加载封面…" : "没有可用封面").foregroundStyle(.white.opacity(0.5))
+                VStack(spacing: 10) {
+                    if wall.loading { ProgressView().controlSize(.small).tint(.white) }
+                    Text(wall.loading ? "正在加载封面，可能需要 1–3 分钟，请耐心等待…" : "没有可用封面")
+                        .foregroundStyle(.white.opacity(0.5))
+                }
             } else {
                 ScrollingCoverWall(covers: wall.covers)
                     .overlay(Color.black.opacity(dimOpacity).animation(.easeInOut(duration: 0.25), value: dimOpacity))
             }
         }
         .overlay { if style == .desktop { DesktopScrim(insets: insets) } }
+        .overlay(alignment: .bottom) {
+            if wall.refreshing {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small).tint(.white)
+                    Text("正在刷新专辑墙，可能需要 1–3 分钟，请耐心等待…")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.92))
+                }
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(Capsule().fill(Color.black.opacity(0.62)))
+                .padding(.bottom, style == .desktop ? 34 : 24)
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: wall.refreshing)
         .ignoresSafeArea()
         // 真正显示封面墙时才加载封面(启动时不再预加载, 播放时也不占这份内存)
         .onAppear { wall.loadIfNeeded() }

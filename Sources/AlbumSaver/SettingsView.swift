@@ -45,10 +45,20 @@ struct SettingsView: View {
 
             GroupBox("专辑墙") {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("选择专辑墙的封面来源并拖动调整顺序，越靠上优先级越高。QQ音乐、网易云音乐会读取本机的歌单与最近播放记录，记录不足或抓不到时用各自榜单补足；未登录时直接看榜单。只有一个音乐平台在线时会把它的封面来源提到最前，让专辑墙随播放平台调整；多个平台同时在线时以这里的顺序为准。")
+                    Text("选择优先从哪个音乐平台取专辑封面，拖动调整顺序，越靠上优先级越高。QQ音乐、网易云音乐会读取本机的歌单与最近播放记录，记录不足或抓不到时自动用榜单补足（未登录也能用榜单）；你自己导入的图片始终最优先，全部来源不足时也会自动用榜单兜底。只有一个音乐平台在线时会把它的封面提到最前，多个平台同时在线时以这里的顺序为准。")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     WallSourceOrderEditor(settings: wallSettings)
+                    Text("切换或刷新专辑墙可能需要等待 1–3 分钟，请耐心等待～")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if wall.loading || wall.refreshing {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在刷新专辑墙，可能需要 1–3 分钟，请耐心等待…")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
             }
 
@@ -106,7 +116,9 @@ struct SettingsView: View {
                     p.allowedContentTypes = [.image]
                     if p.runModal() == .OK { wall.importImages(p.urls.flatMap(RootView.expand)) }
                 }
-                Button("刷新封面墙") { wall.reload() }
+                Button("刷新封面墙") {
+                    wall.reload()
+                }.disabled(wall.loading || wall.refreshing)
             }
             }
             .padding(20)
@@ -117,17 +129,17 @@ struct SettingsView: View {
             Button("刷新封面墙") { wall.reload() }
             Button("暂不刷新", role: .cancel) {}
         } message: {
-            Text("调整后的来源顺序会影响当前正在显示的专辑墙，是否立即按新顺序刷新？")
+            Text("调整后的来源顺序会影响当前正在显示的专辑墙，是否立即按新顺序刷新？刷新可能需要等待 1–3 分钟，期间会显示“正在刷新专辑墙”。")
         }
-        .onChange(of: wallSettings.order) { _, newOrder in
+        .onChange(of: wallSettings.platformOrder) { _, newOrder in
             // 拖动过程中会连续改顺序，停下来后再判断一次；只在实际影响当前专辑墙时提示
             orderCheckTask?.cancel()
             orderCheckTask = Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 450_000_000)
                 guard !Task.isCancelled else { return }
                 let active = Core.shared.model.music.activePlatform
-                let effective = WallSettings.effectiveOrder(base: newOrder,
-                                                           activePlatform: active,
+                let effective = WallSettings.effectiveOrder(platformOrder: newOrder,
+                                                            activePlatform: active,
                                                            running: WallSettings.runningPlatforms())
                 if wall.wouldChangeDisplay(with: effective) {
                     pendingWallRefresh = true
@@ -161,16 +173,16 @@ struct SettingsButton: View {
 
 private struct WallSourceOrderEditor: View {
     @ObservedObject var settings: WallSettings
-    @State private var dragging: WallSource?
+    @State private var dragging: MusicPlatform?
 
     var body: some View {
         VStack(spacing: 6) {
-            ForEach(Array(settings.order.enumerated()), id: \.element) { index, source in
+            ForEach(Array(settings.platformOrder.enumerated()), id: \.element) { index, platform in
                 HStack(spacing: 10) {
                     Image(systemName: "line.3.horizontal")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
-                    Text(source.displayName).font(.system(size: 13, weight: .medium))
+                    Text(platform.displayName).font(.system(size: 13, weight: .medium))
                         .lineLimit(1).minimumScaleFactor(0.85)
                     Spacer(minLength: 4)
                     if index == 0 {
@@ -180,31 +192,31 @@ private struct WallSourceOrderEditor: View {
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(Capsule().fill(Color.primary.opacity(0.08)))
                     }
-                    Button { settings.shift(source, by: -1) } label: { Image(systemName: "chevron.up") }
+                    Button { settings.shift(platform, by: -1) } label: { Image(systemName: "chevron.up") }
                         .buttonStyle(.plain).disabled(index == 0).opacity(index == 0 ? 0.25 : 0.7)
-                    Button { settings.shift(source, by: 1) } label: { Image(systemName: "chevron.down") }
+                    Button { settings.shift(platform, by: 1) } label: { Image(systemName: "chevron.down") }
                         .buttonStyle(.plain)
-                        .disabled(index == settings.order.count - 1)
-                        .opacity(index == settings.order.count - 1 ? 0.25 : 0.7)
+                        .disabled(index == settings.platformOrder.count - 1)
+                        .opacity(index == settings.platformOrder.count - 1 ? 0.25 : 0.7)
                 }
                 .padding(.horizontal, 10).padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(dragging == source ? 0.12 : 0.06)))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor.opacity(dragging == source ? 0.6 : 0), lineWidth: 1))
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(dragging == platform ? 0.12 : 0.06)))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor.opacity(dragging == platform ? 0.6 : 0), lineWidth: 1))
                 .contentShape(Rectangle())
                 .onDrag {
-                    dragging = source
-                    return NSItemProvider(object: source.rawValue as NSString)
+                    dragging = platform
+                    return NSItemProvider(object: platform.rawValue as NSString)
                 }
-                .onDrop(of: [UTType.text], delegate: WallSourceOrderDropDelegate(item: source, settings: settings, dragging: $dragging))
+                .onDrop(of: [UTType.text], delegate: WallSourceOrderDropDelegate(item: platform, settings: settings, dragging: $dragging))
             }
         }
     }
 }
 
 private struct WallSourceOrderDropDelegate: DropDelegate {
-    let item: WallSource
+    let item: MusicPlatform
     let settings: WallSettings
-    @Binding var dragging: WallSource?
+    @Binding var dragging: MusicPlatform?
 
     func validateDrop(info: DropInfo) -> Bool { dragging != nil }
     func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
@@ -214,8 +226,8 @@ private struct WallSourceOrderDropDelegate: DropDelegate {
     }
     func dropEntered(info: DropInfo) {
         guard let dragging, dragging != item,
-              let from = settings.order.firstIndex(of: dragging),
-              let to = settings.order.firstIndex(of: item) else { return }
+              let from = settings.platformOrder.firstIndex(of: dragging),
+              let to = settings.platformOrder.firstIndex(of: item) else { return }
         withAnimation(.easeInOut(duration: 0.15)) {
             settings.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
         }
