@@ -19,8 +19,6 @@ final class DesktopControls {
     static let designSize = CGSize(width: 520, height: 118)
     private var panel: ControlPanel?
     private weak var screen: NSScreen?
-    private var globalMon: Any?
-    private var localMon: Any?
     private var timer: Timer?
     private var enterTime: Date?
     private var active = false
@@ -49,18 +47,13 @@ final class DesktopControls {
         host.frame = CGRect(origin: .zero, size: Self.designSize)
         p.contentView = host
         panel = p
-        let h: (NSEvent) -> Void = { [weak self] _ in Task { @MainActor in self?.tick() } }
-        globalMon = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved], handler: h)
-        localMon = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { e in h(e); return e }
-        timer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.tick() }
+        // 用轻量定时器查询鼠标位置(20Hz), 不再监听 mouseMoved 事件(鼠标移动时每秒上百个回调)
+        timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
         }
     }
 
     func detach() {
-        if let g = globalMon { NSEvent.removeMonitor(g) }
-        if let l = localMon { NSEvent.removeMonitor(l) }
-        globalMon = nil; localMon = nil
         timer?.invalidate(); timer = nil
         panel?.orderOut(nil); panel = nil
         active = false; enterTime = nil
@@ -117,7 +110,7 @@ struct CompactControlsView: View {
     var body: some View {
         let size = DesktopControls.designSize
         VStack(spacing: 8) {
-            TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+            TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                 let dur = max(music.track?.duration ?? 1, 1)
                 let p = dragProgress ?? min(dur, music.position) / dur
                 VStack(spacing: 2) {

@@ -52,11 +52,11 @@ final class MusicBridge: ObservableObject {
     func start() {
         poll()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.poll() }
+            MainActor.assumeIsolated { self?.poll() }
         }
         DistributedNotificationCenter.default().addObserver(
             forName: .init("com.apple.Music.playerInfo"), object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.poll() }
+            MainActor.assumeIsolated { self?.poll() }
         }
     }
 
@@ -149,16 +149,20 @@ final class MusicBridge: ObservableObject {
         let running = pstate != "off"
         if musicRunning != running { musicRunning = running }
         guard pstate == "playing" || pstate == "paused", d.numberOfItems >= 7 else {
-            playing = false; return
+            if playing { playing = false }
+            return
         }
         let t = TrackInfo(name: d.atIndex(2)?.stringValue ?? "",
                           artist: d.atIndex(3)?.stringValue ?? "",
                           album: d.atIndex(4)?.stringValue ?? "",
                           duration: d.atIndex(5)?.doubleValue ?? 0)
         basePosition = d.atIndex(6)?.doubleValue ?? 0
-        if !adjustingVolume { volume = d.atIndex(7)?.doubleValue ?? volume }
+        let newVolume = d.atIndex(7)?.doubleValue ?? volume
+        // 只有数值真的变化才写 @Published, 避免每秒无意义地让整个画面重新求值
+        if !adjustingVolume, abs(newVolume - volume) > 0.01 { volume = newVolume }
         baseTime = Date()
-        playing = (pstate == "playing")
+        let newPlaying = (pstate == "playing")
+        if playing != newPlaying { playing = newPlaying }
         if t != track { track = t }
         if artworkKey != t.albumKey, fetchingKey != t.albumKey, attempts[t.albumKey, default: 0] < 6 { fetchArtwork(for: t.albumKey) }
     }

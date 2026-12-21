@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import QuartzCore
 
 @MainActor
 final class WallModel: ObservableObject {
@@ -57,56 +58,135 @@ struct CoverWallView: View {
     @ObservedObject var wall: WallModel
     var style: ViewStyle = .window
     var insets = EdgeInsets()
-    @State private var start = Date()
+
     static func coprimeStride(_ n: Int) -> Int {
         func gcd(_ a: Int, _ b: Int) -> Int { b == 0 ? a : gcd(b, a % b) }
         var s = 5
         while gcd(s, max(n, 1)) != 1 { s += 1 }
         return s
     }
+
     var body: some View {
-        GeometryReader { geo in
-            let rows = max(3, Int((geo.size.height / 260).rounded()))
-            let tile = geo.size.height / CGFloat(rows)
-            let gap = tile * 0.06
-            ZStack {
-                Color.black
-                if wall.covers.isEmpty {
-                    Text(wall.loading ? "正在加载封面…" : "没有可用封面").foregroundStyle(.white.opacity(0.5))
-                } else {
-                    let cs = wall.covers
-                    let stride = Self.coprimeStride(cs.count)
-                    TimelineView(.animation(minimumInterval: 1.0 / 30)) { tl in
-                        let t = tl.date.timeIntervalSince(start)
-                        Canvas { ctx, size in
-                            let perRow = Int(ceil(size.width / tile)) + 2
-                            for r in 0..<rows {
-                                let speed = (12.0 + Double(r % 3) * 7) * (r % 2 == 0 ? 1 : -1) * Double(tile / 260)
-                                let loopW = CGFloat(perRow) * tile
-                                var off = CGFloat(t * speed).truncatingRemainder(dividingBy: loopW)
-                                if off < 0 { off += loopW }
-                                for k in 0..<perRow {
-                                    let x = CGFloat(k) * tile - off
-                                    let xw = x < -tile ? x + loopW : x
-                                    let idx = ((r * 7 + k) * stride + r * 3) % cs.count
-                                    guard let sym = ctx.resolveSymbol(id: idx) else { continue }
-                                    ctx.draw(sym, in: CGRect(x: xw + gap / 2, y: CGFloat(r) * tile + gap / 2,
-                                                             width: tile - gap, height: tile - gap))
-                                }
-                            }
-                        } symbols: {
-                            ForEach(Array(cs.enumerated()), id: \.offset) { i, c in
-                                Image(nsImage: c.image).resizable().frame(width: 240, height: 240).tag(i)
-                            }
-                        }
-                    }
+        ZStack {
+            Color.black
+            if wall.covers.isEmpty {
+                Text(wall.loading ? "正在加载封面…" : "没有可用封面").foregroundStyle(.white.opacity(0.5))
+            } else {
+                ScrollingCoverWall(covers: wall.covers)
                     .overlay(Color.black.opacity(style == .desktop ? 0.5 : 0.18))
-                }
             }
         }
         .overlay { if style == .desktop { DesktopScrim(insets: insets) } }
         .ignoresSafeArea()
         // 真正显示封面墙时才加载封面(启动时不再预加载, 播放时也不占这份内存)
         .onAppear { wall.loadIfNeeded() }
+    }
+}
+
+/// 用 Core Animation 平铺并平移封面层:
+/// 每一行是一个含两圈封面的 layer, 只做水平位移动画, 由系统合成器按屏幕刷新率(GPU)插值,
+/// 不再用 SwiftUI Canvas 在 CPU 上每帧重画 50 多张图。60Hz / 120Hz / 更高刷新率都能平滑滚动, 几乎不占 CPU。
+struct ScrollingCoverWall: NSViewRepresentable {
+    let covers: [Cover]
+    func makeNSView(context: Context) -> CoverWallNSView { CoverWallNSView() }
+    func updateNSView(_ v: CoverWallNSView, context: Context) { v.setCovers(covers) }
+}
+
+final class CoverWallNSView: NSView {
+    private var covers: [Cover] = []
+    private var coversHash = 0
+    private var builtSize = CGSize.zero
+    private var builtScale: CGFloat = 0
+    private var rowLayers: [CALayer] = []
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.cgColor
+        layer?.masksToBounds = true
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func setCovers(_ cs: [Cover]) {
+        var h = Hasher()
+        for c in cs { h.combine(c.id) }
+        let hash = h.finalize()
+        if hash == coversHash, cs.count == covers.count { return }
+        covers = cs
+        coversHash = hash
+        rebuild()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        rebuild()
+    }
+
+    override func layout() {
+        super.layout()
+        rebuild()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        rebuild()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        rebuild()
+    }
+
+    private func rebuild() {
+        let size = bounds.size
+        let scale = window?.backingScaleFactor ?? 2
+        guard let root = layer, window != nil else { return }
+        guard size.width > 10, size.height > 10 else { return }
+        if size == builtSize, scale == builtScale, !rowLayers.isEmpty { return }
+        rowLayers.forEach { $0.removeFromSuperlayer() }
+        rowLayers = []
+        builtSize = size
+        builtScale = scale
+        let n = covers.count
+        guard n > 0 else { return }
+        let cgImages: [CGImage?] = covers.map { $0.image.cgImage(forProposedRect: nil, context: nil, hints: nil) }
+        let rows = max(3, Int((size.height / 260).rounded()))
+        let tile = size.height / CGFloat(rows)
+        let gap = tile * 0.06
+        let perRow = max(1, Int(ceil(size.width / tile)) + 2)
+        let stride = CoverWallView.coprimeStride(n)
+        let loopW = CGFloat(perRow) * tile
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for r in 0..<rows {
+            let strip = CALayer()
+            strip.anchorPoint = .zero
+            strip.bounds = CGRect(x: 0, y: 0, width: loopW * 2, height: tile)
+            strip.position = CGPoint(x: 0, y: size.height - CGFloat(r + 1) * tile)
+            for k in 0..<(perRow * 2) {
+                let kk = k % perRow
+                let idx = ((r * 7 + kk) * stride + r * 3) % n
+                guard let cg = cgImages[idx] else { continue }
+                let img = CALayer()
+                img.contents = cg
+                img.contentsGravity = .resize
+                img.contentsScale = scale
+                img.frame = CGRect(x: CGFloat(k) * tile + gap / 2, y: gap / 2, width: tile - gap, height: tile - gap)
+                strip.addSublayer(img)
+            }
+            root.addSublayer(strip)
+            rowLayers.append(strip)
+            let speed = (12.0 + Double(r % 3) * 7.0) * Double(tile / 260.0)
+            guard speed > 0 else { continue }
+            let anim = CABasicAnimation(keyPath: "transform.translation.x")
+            anim.fromValue = 0
+            anim.toValue = r % 2 == 0 ? -loopW : loopW
+            anim.duration = Double(loopW) / speed
+            anim.repeatCount = .infinity
+            anim.timingFunction = CAMediaTimingFunction(name: .linear)
+            anim.isRemovedOnCompletion = false
+            strip.add(anim, forKey: "scroll")
+        }
+        CATransaction.commit()
     }
 }

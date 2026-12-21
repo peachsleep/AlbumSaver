@@ -134,7 +134,7 @@ final class DisplayController: ObservableObject {
             sigSources.append(src)
         }
         idleTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.checkIdle() }
+            MainActor.assumeIsolated { self?.checkIdle() }
         }
         observeLock()
         lastScreens = NSScreen.screens.map { "\($0.frame)" }.joined(separator: ";")
@@ -392,17 +392,17 @@ final class DisplayController: ObservableObject {
         ensureOverlayFocus(attempt: 0)
         startEscapeFallback()
         // 全屏盖住只能用 Esc 退出(鼠标移动、点击都不会退出, 避免误触)
-        let handler: (NSEvent) -> Bool = { [weak self] e in
-            if e.type == .mouseMoved { Task { @MainActor in self?.cursorMoved() }; return false }
-            return e.type == .keyDown && e.keyCode == 53
-        }
-        if let l = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .mouseMoved], handler: { [weak self] e in
-            if handler(e) { Task { @MainActor in self?.dismissOverlay() }; return nil }
-            return e
-        }) { monitors.append(l) }
-        if let g = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .mouseMoved], handler: { [weak self] e in
-            if handler(e) { Task { @MainActor in self?.dismissOverlay() } }
-        }) { monitors.append(g) }
+        // 鼠标移动改为在下面的 10Hz 定时器里比较位置, 不再为每个 mouseMoved 事件创建 Task
+        lastOverlayMouse = NSEvent.mouseLocation
+        if let l = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] e in
+            guard e.keyCode == 53 else { return e }
+            MainActor.assumeIsolated { self?.dismissOverlay() }
+            return nil
+        } { monitors.append(l) }
+        if let g = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown]) { [weak self] e in
+            guard e.keyCode == 53 else { return }
+            MainActor.assumeIsolated { self?.dismissOverlay() }
+        } { monitors.append(g) }
     }
 
     /// 把键盘焦点交给全屏窗口(优先鼠标所在屏幕)。刚激活时焦点可能延迟生效, 所以带重试。
@@ -420,12 +420,20 @@ final class DisplayController: ObservableObject {
         }
     }
 
-    /// 兜底: 没给"辅助功能/输入监控"权限时全局键盘监听不会回调, 这里直接查询 Esc 按键状态
+    private var lastOverlayMouse: NSPoint?
+
+    /// 10Hz 轻量定时器: ① 兜底查询 Esc 按键状态(没给"辅助功能/输入监控"权限时全局键盘监听不会回调)
+    /// ② 检测鼠标是否移动以显示/隐藏光标与关闭按钮(替代 mouseMoved 事件监听)
     private func startEscapeFallback() {
         escapeTimer?.invalidate()
         escapeTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 guard let self, self.shown == .overlay else { return }
+                let loc = NSEvent.mouseLocation
+                if self.lastOverlayMouse != loc {
+                    self.lastOverlayMouse = loc
+                    if Date().timeIntervalSince(self.overlayStart) > 0.2 { self.cursorMoved() }
+                }
                 guard Date().timeIntervalSince(self.overlayStart) > 0.3 else { return }
                 if CGEventSource.keyState(.combinedSessionState, key: 53) {
                     NSLog("AS overlay: Esc detected by key-state fallback")
@@ -443,7 +451,7 @@ final class DisplayController: ObservableObject {
     private func scheduleCursorHide() {
         cursorTimer?.invalidate()
         cursorTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: false) { [weak self] _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 guard let self, self.shown == .overlay else { return }
                 if !self.cursorHidden { NSCursor.hide(); self.cursorHidden = true }
                 self.overlayUI.hideClose()

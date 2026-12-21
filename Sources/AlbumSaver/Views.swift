@@ -28,7 +28,7 @@ final class Model: ObservableObject {
     func start() {
         music.start()
         tick = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.update() }
+            MainActor.assumeIsolated { self?.update() }
         }
     }
 
@@ -53,8 +53,8 @@ final class Model: ObservableObject {
         if idx != currentIndex { currentIndex = idx }
         if let t = music.track, t.duration > 0 {
             let remain = t.duration - pos
-            let f = remain < 6 ? 1 - max(0, remain) / 6 : 0
-            if abs(f - fade) > 0.02 { withAnimation(.linear(duration: 0.2)) { fade = f * 0.35 } }
+            let f = (remain < 6 ? 1 - max(0, remain) / 6 : 0) * 0.35
+            if abs(f - fade) > 0.02 { fade = f }
         }
     }
 }
@@ -85,6 +85,7 @@ struct ThinSlider: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(.white.opacity(0.25))
                 Capsule().fill(.white.opacity(0.9)).frame(width: max(0, min(1, value)) * g.size.width)
+                    .animation(dragging ? nil : .linear(duration: 0.25), value: value)
             }
             .frame(height: dragging ? height * 1.6 : height)
             .frame(maxHeight: .infinity)
@@ -180,6 +181,7 @@ struct NowPlayingView: View {
         ZStack {
             MeshBackground(colors: m.colors)
             Color.black.opacity((desk ? 0.42 : 0.25) + m.fade)
+                .animation(.linear(duration: 0.25), value: m.fade)
             GeometryReader { geo in
                 // 以整个屏幕/窗口为准: 设计稿 1440x900 整体缩放, 内容组放在正中
                 let sc = max(0.3, min(1.0, min(geo.size.width / 1440, geo.size.height / 900))) * 0.82
@@ -292,9 +294,9 @@ struct LyricsView: View {
                     })
                     .opacity(d == 0 ? 1 : (abs(d) > 6 ? 0 : 0.38))
                     .offset(y: tops[l.id] + base)
-                    .animation(.spring(response: 0.7, dampingFraction: 0.88)
-                        .delay(d >= 0 ? Double(min(d, 6)) * 0.05 : 0), value: index)
-                    .animation(.easeInOut(duration: 0.5), value: d == 0)
+                    .animation(abs(d) <= 8 ? .spring(response: 0.7, dampingFraction: 0.88)
+                        .delay(d >= 0 ? Double(min(d, 6)) * 0.05 : 0) : nil, value: index)
+                    .animation(abs(d) <= 8 ? .easeInOut(duration: 0.5) : nil, value: d == 0)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)

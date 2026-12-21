@@ -6,26 +6,23 @@ enum MiniPlaybackAction {
     case previous, playPause, next
 }
 
-@MainActor
-final class MiniPlayerState: ObservableObject {
-    @Published var expanded = false
-}
-
-/// 关闭 Music 后留在桌面左上角的迷你条:
+/// 关闭/暂停 Music 后留在桌面左上角的迷你条:
 /// 平时半透明贴在角落, 鼠标悬停变清晰, 点击展开成小播放器卡片;
 /// 点播放/上一首/下一首时向原控制条位置滑回并交给 Display 恢复完整画面。
+///
+/// 性能要点: 迷你条(210x46)和卡片(332x440)是两个固定尺寸的窗口, 动画只改变窗口位置/透明度,
+/// 不在动画过程中逐帧改窗口尺寸, 避免 SwiftUI 每帧重新布局和重画阴影; 悬停检测也不再用鼠标事件洪流。
 @MainActor
 final class MiniPlayerController {
     private var panel: NSPanel?
-    private let state = MiniPlayerState()
+    private var cardPanel: NSPanel?
     private weak var music: MusicBridge?
     private weak var screen: NSScreen?
-    private var globalMon: Any?
-    private var localMon: Any?
     private var timer: Timer?
     private var enterTime: Date?
     private var leaveTime: Date?
     private var visible = false
+    private var expanded = false
     private var revealed = false
     private var returning = false
     private var onAction: ((MiniPlaybackAction) -> Void)?
@@ -61,28 +58,24 @@ final class MiniPlayerController {
         } else if originFrame == .zero {
             originFrame = CGRect(x: scr.frame.midX - 260, y: scr.frame.midY - 60, width: 520, height: 120)
         }
-        let wasVisible = visible
         visible = true
         returning = false
-        state.expanded = false
+        expanded = false
         revealed = false
         enterTime = nil; leaveTime = nil
         p.ignoresMouseEvents = true
         let target = restFrame
-        if !wasVisible || !p.isVisible {
-            // 从原控制条位置出现, 快速滑到左上角
-            let start = CGRect(x: originFrame.midX - collapsedSize.width / 2,
-                               y: originFrame.midY - collapsedSize.height / 2,
-                               width: collapsedSize.width, height: collapsedSize.height)
-            p.setFrame(start, display: true)
-            p.alphaValue = 0.9
-            p.orderFrontRegardless()
-        }
+        let start = CGRect(x: originFrame.midX - collapsedSize.width / 2,
+                           y: originFrame.midY - collapsedSize.height / 2,
+                           width: collapsedSize.width, height: collapsedSize.height)
+        p.setFrame(start, display: false)
+        p.alphaValue = 0.9
+        p.orderFrontRegardless()
         startMonitoring()
         NSAnimationContext.runAnimationGroup { c in
-            c.duration = wasVisible ? 0.25 : 0.5
+            c.duration = 0.5
             c.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            p.animator().setFrame(target, display: true)
+            p.animator().setFrame(target, display: false)
             p.animator().alphaValue = restAlpha
         }
     }
@@ -97,8 +90,8 @@ final class MiniPlayerController {
     /// 退出 App 时调用
     func detach() {
         finishHide()
-        panel?.orderOut(nil)
         panel = nil
+        cardPanel = nil
         music = nil
         onAction = nil
     }
@@ -115,37 +108,50 @@ final class MiniPlayerController {
         p.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         p.ignoresMouseEvents = true
         p.becomesKeyOnlyIfNeeded = true
-        let host = NSHostingView(rootView: MiniPlayerView(
-            music: music, state: state,
-            onExpand: { [weak self] in self?.expand() },
-            onClose: { [weak self] in self?.collapse() },
-            onAction: { [weak self] action in self?.handleAction(action) }
-        ))
+        let host = NSHostingView(rootView: MiniPillView(music: music, onTap: { [weak self] in self?.expand() }))
         host.frame = CGRect(origin: .zero, size: collapsedSize)
-        host.autoresizingMask = [.width, .height]
         p.contentView = host
         panel = p
     }
 
+    private func ensureCardPanel() -> NSPanel {
+        if let card = cardPanel { return card }
+        let p = NSPanel(contentRect: expandedFrame, styleMask: [.borderless, .nonactivatingPanel],
+                        backing: .buffered, defer: false)
+        p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 6)
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = false
+        p.isReleasedWhenClosed = false
+        p.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        p.ignoresMouseEvents = false
+        p.becomesKeyOnlyIfNeeded = true
+        p.alphaValue = 0
+        let host = NSHostingView(rootView: MiniPopupView(
+            music: music!,
+            onAction: { [weak self] action in self?.handleAction(action) },
+            onClose: { [weak self] in self?.collapse() }
+        ))
+        host.frame = CGRect(origin: .zero, size: expandedSize)
+        p.contentView = host
+        cardPanel = p
+        return p
+    }
+
     private func startMonitoring() {
         stopMonitoring()
-        let h: (NSEvent) -> Void = { [weak self] _ in Task { @MainActor in self?.tick() } }
-        globalMon = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved], handler: h)
-        localMon = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { e in h(e); return e }
-        timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.tick() }
+        // 用轻量定时器查询鼠标位置, 不再监听全局/本地 mouseMoved 事件(鼠标移动时每秒上百个事件)
+        timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
         }
     }
 
     private func stopMonitoring() {
-        if let g = globalMon { NSEvent.removeMonitor(g) }
-        if let l = localMon { NSEvent.removeMonitor(l) }
-        globalMon = nil; localMon = nil
         timer?.invalidate(); timer = nil
     }
 
     private func tick() {
-        guard let p = panel, visible, !state.expanded else { return }
+        guard let p = panel, visible, !expanded, !returning else { return }
         let mouse = NSEvent.mouseLocation
         if !revealed {
             if p.frame.insetBy(dx: -6, dy: -6).contains(mouse) {
@@ -172,35 +178,55 @@ final class MiniPlayerController {
         NSAnimationContext.runAnimationGroup { c in
             c.duration = on ? 0.18 : 0.35
             c.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            p.animator().setFrame(on ? revealFrame : restFrame, display: true)
+            p.animator().setFrame(on ? revealFrame : restFrame, display: false)
             p.animator().alphaValue = on ? 1 : restAlpha
         }
     }
 
     private func expand() {
-        guard let p = panel, visible, !state.expanded else { return }
-        state.expanded = true
+        guard let p = panel, visible, !expanded else { return }
+        expanded = true
         revealed = true
         enterTime = nil; leaveTime = nil
-        p.ignoresMouseEvents = false
-        NSAnimationContext.runAnimationGroup { c in
-            c.duration = 0.28
+        stopMonitoring()
+        p.ignoresMouseEvents = true
+        let card = ensureCardPanel()
+        card.setFrame(expandedFrame, display: true)
+        card.alphaValue = 0
+        card.orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup({ c in
+            c.duration = 0.2
             c.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            p.animator().setFrame(expandedFrame, display: true)
-            p.animator().alphaValue = 1
-        }
+            card.animator().alphaValue = 1
+        }, completionHandler: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.expanded else { return }
+                self.panel?.orderOut(nil)
+            }
+        })
     }
 
     private func collapse() {
-        guard let p = panel, state.expanded else { return }
-        state.expanded = false
+        guard let card = cardPanel, expanded else { return }
+        expanded = false
         leaveTime = nil
-        NSAnimationContext.runAnimationGroup { c in
-            c.duration = 0.24
-            c.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            p.animator().setFrame(revealFrame, display: true)
-            p.animator().alphaValue = 1
-        }
+        NSAnimationContext.runAnimationGroup({ c in
+            c.duration = 0.16
+            card.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            Task { @MainActor in
+                guard let self, !self.expanded else { return }
+                card.orderOut(nil)
+                guard let p = self.panel, self.visible else { return }
+                p.setFrame(self.revealFrame, display: false)
+                p.alphaValue = 1
+                p.ignoresMouseEvents = false
+                p.orderFrontRegardless()
+                self.revealed = true
+                self.enterTime = nil; self.leaveTime = nil
+                self.startMonitoring()
+            }
+        })
     }
 
     private func handleAction(_ action: MiniPlaybackAction) {
@@ -209,22 +235,27 @@ final class MiniPlayerController {
         slideBackAndHide()
     }
 
-    /// 点击播放/上一首/下一首后: 收起成小条并滑回原控制条位置, 同时交给 Display 恢复完整画面
+    /// 点击播放/上一首/下一首后: 收起卡片, 小条滑回原控制条位置并淡出, 同时交给 Display 恢复完整画面
     private func slideBackAndHide() {
         guard let p = panel, visible else { return }
         returning = true
-        state.expanded = false
+        expanded = false
         revealed = true
         enterTime = nil; leaveTime = nil
         p.ignoresMouseEvents = true
         stopMonitoring()
+        cardPanel?.alphaValue = 0
+        cardPanel?.orderOut(nil)
+        p.setFrame(revealFrame, display: false)
+        p.alphaValue = 1
+        p.orderFrontRegardless()
         let target = CGRect(x: originFrame.midX - collapsedSize.width / 2,
                             y: originFrame.midY - collapsedSize.height / 2,
                             width: collapsedSize.width, height: collapsedSize.height)
         NSAnimationContext.runAnimationGroup({ c in
             c.duration = 0.42
             c.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            p.animator().setFrame(target, display: true)
+            p.animator().setFrame(target, display: false)
             p.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
             Task { @MainActor in self?.finishHide() }
@@ -234,70 +265,67 @@ final class MiniPlayerController {
     private func finishHide() {
         stopMonitoring()
         panel?.orderOut(nil)
+        cardPanel?.orderOut(nil)
+        cardPanel?.alphaValue = 0
         visible = false
+        expanded = false
         revealed = false
         returning = false
-        state.expanded = false
         enterTime = nil; leaveTime = nil
     }
 }
 
-struct MiniPlayerView: View {
-    @ObservedObject var music: MusicBridge
-    @ObservedObject var state: MiniPlayerState
-    var onExpand: () -> Void
-    var onClose: () -> Void
-    var onAction: (MiniPlaybackAction) -> Void
-
+/// 细进度条: 数值每 0.25 秒更新一次, 宽度用线性动画在显卡上连续过渡, 任何刷新率下都平滑
+struct MiniProgressBar: View {
+    let frac: Double
+    var height: CGFloat = 3
+    var fillOpacity: Double = 0.85
+    var minWidth: CGFloat = 2
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            if state.expanded {
-                MiniPopupView(music: music, onAction: onAction, onClose: onClose)
-                    .transition(.opacity)
-            } else {
-                Button(action: onExpand) { MiniPillView(music: music) }
-                    .buttonStyle(.plain)
-                    .help("点击展开播放器")
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.2))
+                Capsule().fill(.white.opacity(fillOpacity))
+                    .frame(width: max(minWidth, g.size.width * CGFloat(min(1, max(0, frac)))))
+                    .animation(.linear(duration: 0.25), value: frac)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .animation(.easeOut(duration: 0.2), value: state.expanded)
+        .frame(height: height)
     }
 }
 
 private struct MiniPillView: View {
     @ObservedObject var music: MusicBridge
+    var onTap: () -> Void
 
     var body: some View {
-        let dur = max(music.track?.duration ?? 1, 1)
-        let pos = min(dur, max(0, music.position))
-        let frac = dur > 0 ? pos / dur : 0
-        HStack(spacing: 10) {
-            ZStack {
-                Circle().fill(.white.opacity(0.14)).frame(width: 28, height: 28)
-                Image(systemName: music.playing ? "pause.fill" : "music.note")
-                    .font(.system(size: 12, weight: .semibold))
-            }
-            VStack(alignment: .leading, spacing: 5) {
-                Text(music.track?.name ?? "Music")
-                    .font(.system(size: 11, weight: .medium))
-                    .lineLimit(1)
-                GeometryReader { g in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(.white.opacity(0.2))
-                        Capsule().fill(.white.opacity(0.85))
-                            .frame(width: max(2, g.size.width * CGFloat(frac)))
+        Button(action: onTap) {
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle().fill(.white.opacity(0.14)).frame(width: 28, height: 28)
+                    Image(systemName: music.playing ? "pause.fill" : "music.note")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(music.track?.name ?? "Music")
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                    TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                        let dur = max(music.track?.duration ?? 1, 1)
+                        let pos = min(dur, max(0, music.position))
+                        MiniProgressBar(frac: dur > 0 ? pos / dur : 0)
                     }
                 }
-                .frame(height: 3)
             }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .frame(width: 210, height: 46)
+            .background(RoundedRectangle(cornerRadius: 14).fill(.black.opacity(0.62)))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(.white.opacity(0.16), lineWidth: 1))
+            .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
         }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 12)
-        .frame(width: 210, height: 46)
-        .background(RoundedRectangle(cornerRadius: 14).fill(.black.opacity(0.62)))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(.white.opacity(0.16), lineWidth: 1))
-        .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+        .buttonStyle(.plain)
+        .help("点击展开播放器")
     }
 }
 
@@ -311,9 +339,6 @@ private struct MiniPopupView: View {
     }
 
     var body: some View {
-        let dur = max(music.track?.duration ?? 1, 1)
-        let pos = min(dur, max(0, music.position))
-        let frac = dur > 0 ? pos / dur : 0
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("音乐").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white.opacity(0.65))
@@ -355,20 +380,18 @@ private struct MiniPopupView: View {
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity)
-            VStack(spacing: 4) {
-                GeometryReader { g in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(.white.opacity(0.2))
-                        Capsule().fill(.white.opacity(0.9))
-                            .frame(width: max(3, g.size.width * CGFloat(frac)))
+            TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                let dur = max(music.track?.duration ?? 1, 1)
+                let pos = min(dur, max(0, music.position))
+                let frac = dur > 0 ? pos / dur : 0
+                VStack(spacing: 4) {
+                    MiniProgressBar(frac: frac, height: 5, fillOpacity: 0.9, minWidth: 3)
+                    HStack {
+                        Text(fmt(pos)); Spacer(); Text("-" + fmt(dur - pos))
                     }
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.55))
                 }
-                .frame(height: 5)
-                HStack {
-                    Text(fmt(pos)); Spacer(); Text("-" + fmt(dur - pos))
-                }
-                .font(.system(size: 11).monospacedDigit())
-                .foregroundStyle(.white.opacity(0.55))
             }
             HStack(spacing: 34) {
                 Spacer()
