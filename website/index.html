@@ -1,0 +1,1097 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AlbumSaver — 把正在播放的歌铺满整个桌面</title>
+<meta name="description" content="AlbumSaver 是常驻 macOS 菜单栏的小工具：把 Apple Music、QQ音乐、网易云音乐正在播放的专辑封面铺成流动的封面墙，全屏时显示歌词、进度和播放控制。免费个人项目。">
+<link rel="icon" type="image/png" href="assets/app-icon.png">
+<link rel="apple-touch-icon" href="assets/app-icon.png">
+<style>
+:root{
+  --paper:#f7f4ee;
+  --card:#fdfbf7;
+  --raised:#efe9df;
+  --ink:#1f1b16;
+  --ink-2:#5e554a;
+  --muted:#6f6659;
+  --hairline:rgba(31,27,22,.10);
+  --hairline-soft:rgba(31,27,22,.06);
+  --accent:#b8731a;
+  --accent-ink:#8f5a10;
+  --accent-soft:#f0dfc2;
+  --stage:#161310;
+  --stage-2:#1f1b17;
+  --stage-text:#f4eee4;
+  --stage-2-text:#b9ad9b;
+  --amber:#e6b25c;
+  --radius-s:8px;
+  --radius-m:12px;
+  --radius-l:18px;
+  --ease:cubic-bezier(.22,1,.36,1);
+  --font-sans:"PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei",sans-serif;
+  --font-serif:"Songti SC","STSong","Noto Serif SC",serif;
+  --font-mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  --max:1240px;
+  --pad:32px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0;
+  background:var(--paper);
+  color:var(--ink);
+  font-family:var(--font-sans);
+  font-size:15px;
+  line-height:1.65;
+  -webkit-font-smoothing:antialiased;
+  text-rendering:optimizeLegibility;
+}
+img,svg{display:block}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+::selection{background:var(--accent-soft);color:var(--ink)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+.wrap{max-width:var(--max);margin:0 auto;padding:0 var(--pad)}
+.icon{width:18px;height:18px;stroke:currentColor;stroke-width:1.5;fill:none;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.icon-16{width:16px;height:16px}
+
+/* ---------- nav ---------- */
+.nav{
+  position:sticky;top:0;z-index:50;
+  background:rgba(247,244,238,.92);
+  backdrop-filter:blur(14px);
+  -webkit-backdrop-filter:blur(14px);
+  border-bottom:1px solid var(--hairline-soft);
+}
+.nav-inner{display:flex;align-items:center;justify-content:space-between;height:64px;gap:24px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:500;font-size:17px;letter-spacing:.005em;color:var(--ink)}
+.brand img{width:30px;height:30px;border-radius:7px}
+.nav-links{display:flex;align-items:center;gap:4px}
+.nav-links a{
+  padding:8px 12px;border-radius:8px;font-size:14px;color:var(--ink-2);
+  transition:color .16s var(--ease),background-color .16s var(--ease);
+}
+.nav-links a:hover{color:var(--ink);background:var(--raised)}
+.nav-right{display:flex;align-items:center;gap:8px}
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:8px;
+  height:44px;padding:0 18px;border-radius:10px;font-size:15px;font-weight:500;
+  transition:transform .14s var(--ease),background-color .16s var(--ease),border-color .16s var(--ease),color .16s var(--ease);
+  white-space:nowrap;
+}
+.btn:active{transform:scale(.98)}
+.btn-primary{background:var(--ink);color:#fdfbf7;box-shadow:inset 0 1px 0 rgba(255,255,255,.12)}
+.btn-primary:hover{background:#2c261f}
+.btn-secondary{background:var(--card);color:var(--ink);border:1px solid var(--hairline)}
+.btn-secondary:hover{background:var(--raised)}
+.btn-sm{height:36px;padding:0 14px;font-size:14px;border-radius:9px}
+.nav-toggle{display:none;width:36px;height:36px;align-items:center;justify-content:center;border-radius:9px;color:var(--ink)}
+.nav-toggle:hover{background:var(--raised)}
+.mobile-menu{display:none;border-top:1px solid var(--hairline-soft);background:var(--paper)}
+.mobile-menu.is-open{display:block}
+.mobile-menu a{display:block;padding:12px 0;font-size:15px;color:var(--ink-2);border-bottom:1px solid var(--hairline-soft)}
+.mobile-menu a:last-child{border-bottom:0}
+.mobile-menu{padding:8px 0 12px}
+
+/* ---------- hero ---------- */
+.hero{padding:72px 0 96px;overflow:hidden}
+.hero-grid{display:grid;grid-template-columns:minmax(0,.92fr) minmax(0,1.18fr);gap:56px;align-items:center;min-height:560px}
+.hero-copy{max-width:500px}
+.eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--accent-ink);margin:0 0 20px;letter-spacing:.01em}
+.eyebrow .dot{width:6px;height:6px;border-radius:50%;background:var(--accent);flex:none}
+h1 .line{display:block;white-space:nowrap}
+h1{
+  font-family:var(--font-serif);font-weight:600;
+  font-size:clamp(38px,4.1vw,56px);line-height:1.18;letter-spacing:-.01em;
+  margin:0 0 24px;color:var(--ink);text-wrap:balance;
+}
+.hero-sub{font-size:18px;line-height:1.75;color:var(--ink-2);margin:0 0 32px;max-width:31em}
+.hero-actions{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:24px}
+.hero-meta{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;font-size:13px;color:var(--muted)}
+.hero-meta span{display:inline-flex;align-items:center;gap:14px}
+.hero-meta span + span::before{content:"";width:3px;height:3px;border-radius:50%;background:var(--muted);opacity:.6}
+.hero-visual{position:relative;min-width:0}
+.stage{
+  position:relative;border-radius:20px;overflow:hidden;background:var(--stage);
+  aspect-ratio:640/560;width:100%;
+  box-shadow:0 28px 64px rgba(31,27,22,.18),0 2px 6px rgba(31,27,22,.10),0 0 0 1px rgba(31,27,22,.10);
+  isolation:isolate;
+}
+.wall{position:absolute;inset:-6px;display:flex;flex-direction:column;gap:10px;transform:rotate(.001deg)}
+.wall-row{display:flex;flex:none;width:200%;will-change:transform;animation:wall-scroll var(--dur,72s) linear infinite}
+.wall-row.reverse{animation-direction:reverse}
+.wall-group{display:flex;gap:12px;padding-right:12px;flex:none}
+@keyframes wall-scroll{from{transform:translate3d(0,0,0)}to{transform:translate3d(-50%,0,0)}}
+.cover-tile{
+  width:132px;height:132px;border-radius:8px;overflow:hidden;flex:none;position:relative;
+  box-shadow:0 2px 8px rgba(0,0,0,.28);
+  transition:transform .18s var(--ease),filter .18s var(--ease);
+  cursor:pointer;filter:saturate(.88) brightness(.86);
+}
+.cover-tile:hover{filter:saturate(1) brightness(1);transform:translateY(-2px)}
+.cover-tile svg{width:100%;height:100%}
+.stage-scrim{position:absolute;inset:0;background:linear-gradient(180deg,rgba(16,13,10,.50) 0%,rgba(16,13,10,.18) 24%,rgba(16,13,10,.38) 58%,rgba(16,13,10,.86) 100%);pointer-events:none}
+.stage-menubar{
+  position:absolute;top:0;left:0;right:0;height:32px;z-index:3;
+  display:flex;align-items:center;justify-content:space-between;
+  padding:0 14px;font-size:11px;color:rgba(244,238,228,.78);
+  background:rgba(18,15,12,.32);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+  border-bottom:1px solid rgba(255,255,255,.06);
+  pointer-events:none;
+}
+.mb-left{display:flex;gap:14px}
+.mb-right{display:flex;align-items:center;gap:14px;font-variant-numeric:tabular-nums}
+.mb-app{display:inline-flex;align-items:center;gap:5px;color:var(--stage-text)}
+.mb-app svg{width:12px;height:12px;stroke:var(--amber);stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.now{
+  position:absolute;left:16px;right:16px;bottom:16px;z-index:4;
+  display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:14px;
+  padding:14px 16px 14px 14px;border-radius:16px;
+  background:rgba(22,19,16,.86);
+  border:1px solid rgba(255,255,255,.10);
+  box-shadow:0 16px 40px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.08);
+  backdrop-filter:blur(22px) saturate(1.25);-webkit-backdrop-filter:blur(22px) saturate(1.25);
+  color:var(--stage-text);
+}
+.art-wrap{position:relative;width:134px;height:106px;flex:none}
+.art-btn{
+  position:absolute;left:0;top:0;width:106px;height:106px;border-radius:9px;overflow:hidden;z-index:2;
+  box-shadow:0 8px 20px rgba(0,0,0,.42);
+  transition:transform .16s var(--ease);
+}
+.art-btn:hover{transform:translateY(-1px)}
+.art-btn svg{width:100%;height:100%}
+.vinyl{
+  position:absolute;left:48px;top:5px;width:96px;height:96px;border-radius:50%;z-index:1;
+  background:
+    radial-gradient(circle at center,rgba(255,255,255,0) 0 27%,rgba(255,255,255,.10) 27.5%,rgba(255,255,255,0) 28.5%),
+    repeating-radial-gradient(circle at center,#0d0c0b 0 2px,#1b1917 2px 4px);
+  box-shadow:0 4px 12px rgba(0,0,0,.4),inset 0 0 0 1px rgba(255,255,255,.06);
+  animation:spin 6s linear infinite;
+}
+.vinyl::before{
+  content:"";position:absolute;inset:0;border-radius:50%;
+  background:conic-gradient(from 20deg,rgba(255,255,255,.12),rgba(255,255,255,0) 22%,rgba(255,255,255,0) 55%,rgba(255,255,255,.08) 78%,rgba(255,255,255,.12));
+  mix-blend-mode:screen;
+}
+.vinyl-label{
+  position:absolute;left:50%;top:50%;width:32px;height:32px;margin:-16px 0 0 -16px;border-radius:50%;
+  background:var(--amber);
+  box-shadow:inset 0 0 0 1px rgba(31,27,22,.25);
+}
+.vinyl-label::after{content:"";position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;border-radius:50%;background:#211a12}
+@keyframes spin{to{transform:rotate(360deg)}}
+.now-info{min-width:0}
+.now-top{display:flex;align-items:center;gap:8px;min-width:0}
+.now-title{font-size:15px;font-weight:500;color:var(--stage-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.now-badge{
+  font-size:10px;line-height:1;padding:4px 6px;border-radius:5px;flex:none;
+  color:var(--amber);background:rgba(230,178,92,.12);border:1px solid rgba(230,178,92,.22);
+  letter-spacing:.01em;
+}
+.now-artist{font-size:12px;color:var(--stage-2-text);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lyric{
+  margin-top:10px;font-size:13px;line-height:1.4;color:var(--amber);
+  min-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  transition:opacity .28s var(--ease),transform .28s var(--ease);
+}
+.lyric.is-out{opacity:0;transform:translateY(4px)}
+.progress{margin-top:10px}
+.progress-track{height:3px;border-radius:99px;background:rgba(255,255,255,.14);overflow:hidden}
+.progress-fill{height:100%;width:0%;border-radius:99px;background:var(--amber);transition:width .35s linear}
+.times{display:flex;justify-content:space-between;margin-top:5px;font-family:var(--font-mono);font-size:10px;color:var(--stage-2-text);font-variant-numeric:tabular-nums}
+.controls{display:flex;align-items:center;gap:4px}
+.ctrl{
+  width:32px;height:32px;border-radius:8px;display:flex;align-items:center;justify-content:center;
+  color:var(--stage-2-text);transition:color .16s var(--ease),background-color .16s var(--ease),transform .14s var(--ease);
+}
+.ctrl:hover{color:var(--stage-text);background:rgba(255,255,255,.08)}
+.ctrl:active{transform:scale(.94)}
+.ctrl-play{
+  width:38px;height:38px;border-radius:50%;background:var(--stage-text);color:#1b1712;margin:0 2px;
+}
+.ctrl-play:hover{background:#fff;color:#1b1712}
+.ctrl-play svg{width:16px;height:16px}
+.stage-caption{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:14px;padding:0 4px;font-size:12px;color:var(--muted)}
+.stage-caption .live{display:inline-flex;align-items:center;gap:8px}
+.live-dot{width:6px;height:6px;border-radius:50%;background:var(--accent);flex:none}
+
+/* section scaffolding */
+section{scroll-margin-top:72px}
+.section{padding:104px 0;border-top:1px solid var(--hairline-soft)}
+.section-head{max-width:640px;margin-bottom:48px}
+h2{
+  font-family:var(--font-serif);font-weight:600;
+  font-size:clamp(28px,2.9vw,40px);line-height:1.25;letter-spacing:-.005em;
+  margin:0 0 16px;text-wrap:balance;
+}
+.section-sub{font-size:16px;line-height:1.8;color:var(--ink-2);margin:0;max-width:36em}
+
+/* features */
+.features-grid{display:grid;grid-template-columns:minmax(0,.85fr) minmax(0,1.15fr);gap:64px;align-items:start}
+.features-left{position:sticky;top:104px}
+.features-left .section-sub{margin-bottom:24px}
+.mini-note{display:flex;gap:10px;align-items:flex-start;font-size:13px;line-height:1.65;color:var(--muted);max-width:28em}
+.mini-note .icon{margin-top:2px;color:var(--accent)}
+.feature-list{display:flex;flex-direction:column}
+.feature{
+  display:grid;grid-template-columns:40px minmax(0,1fr);gap:16px;
+  padding:24px 0;border-top:1px solid var(--hairline);
+}
+.feature:first-child{border-top:0;padding-top:0}
+.feature:last-child{padding-bottom:0}
+.feature-icon{
+  width:40px;height:40px;border-radius:10px;background:var(--raised);color:var(--ink-2);
+  display:flex;align-items:center;justify-content:center;
+}
+.feature h3{font-size:17px;font-weight:500;margin:0 0 6px;line-height:1.5}
+.feature p{margin:0;font-size:14px;line-height:1.75;color:var(--ink-2)}
+.feature p + p{margin-top:6px}
+
+/* platform / control */
+.control-grid{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);gap:64px;align-items:center}
+.control-copy .section-sub{margin-bottom:24px}
+.control-points{display:flex;flex-direction:column;gap:10px;margin-top:8px}
+.control-points li{list-style:none;display:flex;gap:10px;align-items:flex-start;font-size:14px;color:var(--ink-2);line-height:1.7}
+.control-points .icon{color:var(--accent);margin-top:3px}
+.control-points{padding:0;margin:0}
+.signal-panel{background:var(--card);border:1px solid var(--hairline);border-radius:18px;padding:20px;box-shadow:0 1px 2px rgba(31,27,22,.04),0 12px 32px rgba(31,27,22,.05)}
+.signal-top{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:4px 4px 16px;border-bottom:1px solid var(--hairline-soft)}
+.signal-label{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--ink-2)}
+.keycaps{display:flex;gap:4px}
+.keycap{
+  height:26px;min-width:30px;padding:0 8px;border-radius:6px;background:var(--paper);
+  border:1px solid var(--hairline);border-bottom-width:2px;
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  font-size:11px;color:var(--ink-2);font-family:var(--font-mono);
+}
+.keycap svg{width:12px;height:12px;stroke-width:1.7}
+.signal-tabs{display:flex;gap:4px;padding:12px 0 4px}
+.signal-tab{
+  flex:1;height:38px;border-radius:9px;font-size:13px;color:var(--ink-2);
+  display:flex;align-items:center;justify-content:center;gap:7px;
+  transition:color .16s var(--ease),background-color .16s var(--ease),box-shadow .16s var(--ease);
+}
+.signal-tab:hover{color:var(--ink);background:var(--raised)}
+.signal-tab[aria-selected="true"]{background:var(--ink);color:#fdfbf7;box-shadow:inset 0 1px 0 rgba(255,255,255,.12)}
+.signal-tab .dot{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.5}
+.signal-tab[aria-selected="true"] .dot{opacity:1;background:var(--amber)}
+.signal-body{padding:16px 4px 4px;min-height:172px}
+.signal-body h3{font-size:16px;font-weight:500;margin:0 0 8px}
+.signal-body p{margin:0 0 16px;font-size:14px;line-height:1.75;color:var(--ink-2);max-width:34em}
+.signal-meta{display:grid;grid-template-columns:1fr 1fr;gap:12px;border-top:1px solid var(--hairline-soft);padding-top:14px}
+.signal-meta div{font-size:12px;color:var(--muted);line-height:1.6}
+.signal-meta strong{display:block;font-weight:500;color:var(--ink);font-size:13px;margin-top:2px}
+.signal-body.is-swapping{opacity:0;transform:translateY(4px)}
+.signal-body{transition:opacity .2s var(--ease),transform .2s var(--ease)}
+
+/* settings preview */
+.settings-grid{display:grid;grid-template-columns:minmax(0,.82fr) minmax(0,1.18fr);gap:64px;align-items:center}
+.settings-copy .section-sub{margin-bottom:24px}
+.settings-window{
+  background:var(--card);border:1px solid var(--hairline);border-radius:18px;overflow:hidden;
+  box-shadow:0 1px 2px rgba(31,27,22,.04),0 20px 48px rgba(31,27,22,.08);
+}
+.win-bar{display:flex;align-items:center;gap:8px;height:44px;padding:0 16px;border-bottom:1px solid var(--hairline-soft);background:var(--card)}
+.win-dots{display:flex;gap:7px}
+.win-dots span{width:10px;height:10px;border-radius:50%;background:#d8cfc2}
+.win-title{font-size:13px;color:var(--muted);margin-left:6px}
+.win-body{padding:20px;display:flex;flex-direction:column;gap:16px;background:var(--paper)}
+.field{background:var(--card);border:1px solid var(--hairline-soft);border-radius:12px;padding:16px}
+.field-title{font-size:13px;font-weight:500;color:var(--ink);margin:0 0 12px;display:flex;align-items:center;justify-content:space-between}
+.field-title small{font-weight:400;color:var(--muted);font-size:12px}
+.order-row{display:flex;align-items:center;gap:10px;height:36px;padding:0 8px;border-radius:8px;font-size:13px;color:var(--ink-2)}
+.order-row + .order-row{margin-top:2px}
+.order-row:nth-child(2){background:var(--raised);color:var(--ink)}
+.order-row .grip{color:var(--muted);width:16px;height:16px;stroke-width:1.5}
+.order-row .name{flex:1;min-width:0}
+.order-row .rank{font-family:var(--font-mono);font-size:11px;color:var(--muted)}
+.radio-row{display:flex;align-items:center;gap:10px;height:34px;font-size:13px;color:var(--ink-2);cursor:pointer;border-radius:6px}
+.radio-row input{position:absolute;opacity:0;pointer-events:none}
+.radio-dot{width:16px;height:16px;border-radius:50%;border:1.5px solid #b8ac9b;display:flex;align-items:center;justify-content:center;flex:none;transition:border-color .16s var(--ease)}
+.radio-dot::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--accent);transform:scale(0);transition:transform .16s var(--ease)}
+.radio-row input:checked + .radio-dot{border-color:var(--accent)}
+.radio-row input:checked + .radio-dot::after{transform:scale(1)}
+.radio-row input:checked ~ span:last-child{color:var(--ink)}
+.radio-row:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+.slider-row{display:flex;align-items:center;gap:12px;font-size:13px;color:var(--ink-2)}
+.slider-row + .slider-row{margin-top:12px}
+.slider-row label{flex:none;width:132px}
+.slider-row output{width:42px;text-align:right;font-family:var(--font-mono);font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+input[type="range"]{-webkit-appearance:none;appearance:none;flex:1;height:4px;border-radius:99px;background:var(--raised);outline-offset:6px;cursor:pointer}
+input[type="range"]::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:16px;border-radius:50%;background:var(--ink);border:2px solid var(--card);box-shadow:0 1px 3px rgba(31,27,22,.2)}
+input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:var(--ink);border:2px solid var(--card)}
+.toggle-row{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;cursor:pointer}
+.toggle-row .txt{font-size:13px;color:var(--ink);line-height:1.5}
+.toggle-row .txt small{display:block;font-size:12px;color:var(--muted);margin-top:2px}
+.switch{position:relative;width:38px;height:22px;border-radius:99px;background:#d9cfc1;flex:none;transition:background-color .18s var(--ease);margin-top:1px}
+.switch::after{content:"";position:absolute;left:2px;top:2px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(31,27,22,.25);transition:transform .18s var(--ease)}
+.toggle-row input{position:absolute;opacity:0;pointer-events:none}
+.toggle-row input:checked + .switch{background:var(--ink)}
+.toggle-row input:checked + .switch::after{transform:translateX(16px)}
+.toggle-row:has(input:focus-visible) .switch{outline:2px solid var(--accent);outline-offset:2px}
+
+/* download */
+.download{padding:0 0 104px}
+.download-panel{
+  background:var(--stage);color:var(--stage-text);border-radius:24px;padding:56px;
+  display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:56px;align-items:center;
+  position:relative;overflow:hidden;isolation:isolate;
+}
+.download-panel::after{
+  content:"";position:absolute;right:-120px;bottom:-180px;width:520px;height:520px;border-radius:50%;z-index:-1;
+  background:repeating-radial-gradient(circle at center,rgba(244,238,228,.09) 0 1px,rgba(244,238,228,0) 1px 13px);
+  border:1px solid rgba(244,238,228,.07);
+}
+.dl-mark{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--amber);margin-bottom:18px}
+.dl-mark img{width:34px;height:34px;border-radius:8px}
+.download-panel h2{color:var(--stage-text);font-size:clamp(30px,3.2vw,42px);margin-bottom:14px}
+.download-panel .lead{font-size:15px;line-height:1.8;color:var(--stage-2-text);margin:0 0 28px;max-width:30em}
+.dl-actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:16px}
+.dl-actions .btn-light{background:var(--stage-text);color:#1b1712;box-shadow:inset 0 1px 0 rgba(255,255,255,.5)}
+.dl-actions .btn-light:hover{background:#fff}
+.dl-actions .btn-ghost{color:var(--stage-text);border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.04)}
+.dl-actions .btn-ghost:hover{background:rgba(255,255,255,.09)}
+.dl-file-meta{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--stage-2-text);font-family:var(--font-mono);font-variant-numeric:tabular-nums}
+.steps{display:flex;flex-direction:column;gap:0;border-top:1px solid rgba(255,255,255,.10)}
+.step{display:grid;grid-template-columns:36px minmax(0,1fr);gap:14px;padding:18px 0;border-bottom:1px solid rgba(255,255,255,.10)}
+.step .num{font-family:var(--font-mono);font-size:12px;color:var(--amber);padding-top:2px}
+.step h3{font-size:14px;font-weight:500;margin:0 0 3px;color:var(--stage-text)}
+.step p{margin:0;font-size:13px;line-height:1.65;color:var(--stage-2-text)}
+.dl-note{margin-top:16px;font-size:12px;line-height:1.7;color:var(--stage-2-text);display:flex;gap:8px;align-items:flex-start}
+.dl-note .icon{color:var(--amber);margin-top:2px}
+
+/* faq */
+.faq-grid{display:grid;grid-template-columns:minmax(0,.7fr) minmax(0,1.3fr);gap:64px;align-items:start}
+.faq-list{border-top:1px solid var(--hairline)}
+.faq-item{border-bottom:1px solid var(--hairline)}
+.faq-item summary{
+  list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:16px;
+  padding:20px 0;font-size:15px;font-weight:500;color:var(--ink);
+}
+.faq-item summary::-webkit-details-marker{display:none}
+.faq-item summary .plus{width:18px;height:18px;color:var(--muted);transition:transform .2s var(--ease);flex:none}
+.faq-item[open] summary .plus{transform:rotate(45deg)}
+.faq-item p{margin:-4px 0 20px;font-size:14px;line-height:1.8;color:var(--ink-2);max-width:42em}
+
+/* footer */
+.footer{border-top:1px solid var(--hairline);padding:40px 0 48px}
+.footer-grid{display:flex;justify-content:space-between;align-items:flex-start;gap:32px;flex-wrap:wrap}
+.footer-brand{display:flex;align-items:center;gap:10px;font-weight:500;font-size:15px;color:var(--ink)}
+.footer-brand img{width:24px;height:24px;border-radius:6px}
+.footer-links{display:flex;flex-wrap:wrap;gap:8px 20px;font-size:13px;color:var(--ink-2)}
+.footer-links a:hover{color:var(--ink);text-decoration:underline;text-underline-offset:4px}
+.footer-meta{margin-top:24px;font-size:12px;line-height:1.7;color:var(--muted);max-width:44em}
+.footer-meta a{text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--hairline)}
+.footer-meta a:hover{color:var(--ink)}
+
+/* entrance */
+.reveal{opacity:0;transform:translateY(10px);animation:rise .55s var(--ease) forwards}
+.reveal-2{animation-delay:.06s}
+.reveal-3{animation-delay:.12s}
+@keyframes rise{to{opacity:1;transform:none}}
+
+@media (max-width:1060px){
+  .hero-grid{grid-template-columns:1fr;gap:44px;min-height:0}
+  .hero-copy{max-width:640px}
+  .hero{padding:56px 0 80px}
+  .hero-visual{max-width:680px}
+  .features-grid,.control-grid,.settings-grid,.faq-grid{grid-template-columns:1fr;gap:36px}
+  .features-left{position:static}
+  .download-panel{grid-template-columns:1fr;gap:36px;padding:40px}
+}
+@media (max-width:760px){
+  :root{--pad:20px}
+  .nav-links,.nav-right .btn{display:none}
+  .nav-toggle{display:flex}
+  .hero{padding:40px 0 64px}
+  .hero-sub{font-size:16px}
+  .section{padding:72px 0}
+  .section-head{margin-bottom:32px}
+  .now{padding:12px;gap:12px}
+  .art-wrap{width:98px;height:96px}
+  .art-btn{width:96px;height:96px}
+  .vinyl{width:84px;height:84px;left:44px;top:6px}
+  .now-badge{display:none}
+  .ctrl:not(.ctrl-play){width:28px;height:28px}
+  .ctrl-play{width:34px;height:34px}
+  .controls{gap:0}
+  .download-panel{padding:28px 20px;border-radius:20px}
+  .download{padding-bottom:72px}
+  .stage-caption{font-size:11px}
+  .signal-body{padding-top:14px}
+  .signal-meta{grid-template-columns:1fr}
+  .slider-row label{width:112px}
+}
+@media (max-width:480px){
+  .now{grid-template-columns:auto minmax(0,1fr);grid-template-areas:"art info" "controls controls";row-gap:10px}
+  .art-wrap{grid-area:art}
+  .now-info{grid-area:info}
+  .controls{grid-area:controls;justify-content:center}
+  .stage{aspect-ratio:4/5}
+  .hero-actions .btn{flex:1;min-width:150px}
+  .signal-tabs{flex-direction:column}
+  .signal-tab{justify-content:flex-start;padding:0 12px}
+}
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  .wall-row,.vinyl{animation:none !important}
+  .reveal{animation:none;opacity:1;transform:none}
+  .lyric,.signal-body,.progress-fill{transition:none}
+}
+</style>
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="#top" aria-label="AlbumSaver 首页">
+      <img src="assets/app-icon.png" alt="" width="30" height="30">
+      <span>AlbumSaver</span>
+    </a>
+    <nav class="nav-links" aria-label="页面导航">
+      <a href="#features">桌面画面</a>
+      <a href="#control">播放控制</a>
+      <a href="#settings">设置</a>
+      <a href="#install">安装</a>
+      <a href="#faq">常见问题</a>
+    </nav>
+    <div class="nav-right">
+      <a class="btn btn-primary btn-sm" href="downloads/AlbumSaver-1.0.0.dmg" download>
+        <svg class="icon icon-16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
+        下载
+      </a>
+      <button class="nav-toggle" id="navToggle" aria-label="打开导航菜单" aria-expanded="false" aria-controls="mobileMenu">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+    </div>
+  </div>
+  <nav class="mobile-menu wrap" id="mobileMenu" aria-label="移动端导航">
+    <a href="#features">桌面画面</a>
+    <a href="#control">播放控制</a>
+    <a href="#settings">设置</a>
+    <a href="#install">安装</a>
+    <a href="#faq">常见问题</a>
+    <a href="downloads/AlbumSaver-1.0.0.dmg" download>下载 DMG</a>
+  </nav>
+</header>
+
+<main id="top">
+
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <p class="eyebrow reveal"><span class="dot"></span>macOS 菜单栏小工具</p>
+        <h1 class="reveal reveal-2"><span class="line">把正在播放的歌，</span><span class="line">铺满整个桌面</span></h1>
+        <p class="hero-sub reveal reveal-3">Apple Music、QQ音乐、网易云音乐开始播放时，专辑封面会铺成一面缓慢流动的墙；切到全屏，就是带歌词、进度条和播放键的歌曲画面。</p>
+        <div class="hero-actions reveal reveal-3">
+          <a class="btn btn-primary" href="downloads/AlbumSaver-1.0.0.dmg" download>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
+            下载 DMG · 1.0.0
+          </a>
+          <a class="btn btn-secondary" href="#install">查看安装方法</a>
+        </div>
+        <div class="hero-meta reveal reveal-3">
+          <span>免费个人项目</span>
+          <span>macOS 15.0 及以上</span>
+          <span>Apple Silicon 与 Intel</span>
+        </div>
+      </div>
+
+      <div class="hero-visual reveal reveal-2">
+        <div class="stage" id="stage" role="group" aria-label="AlbumSaver 桌面层预览：正在播放《晚风收音机》，背景是流动的专辑封面墙">
+          <div class="wall" id="wall" aria-hidden="true"></div>
+          <div class="stage-scrim"></div>
+          <div class="stage-menubar" aria-hidden="true">
+            <div class="mb-left"><span>访达</span><span>文件</span><span>显示</span></div>
+            <div class="mb-right">
+              <span class="mb-app">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg>
+                AlbumSaver
+              </span>
+              <span id="mbClock">00:00</span>
+            </div>
+          </div>
+
+          <div class="now">
+            <div class="art-wrap">
+              <div class="vinyl" id="vinyl" aria-hidden="true"><div class="vinyl-label"></div></div>
+              <button class="art-btn" id="artBtn" type="button" aria-label="切换下一首" title="点击切换下一首">
+                <span id="artwork"></span>
+              </button>
+            </div>
+            <div class="now-info">
+              <div class="now-top">
+                <span class="now-title" id="nowTitle">晚风收音机</span>
+                <span class="now-badge" id="nowSource">Apple Music</span>
+              </div>
+              <div class="now-artist" id="nowArtist">陈默与灰色乐队</div>
+              <div class="lyric" id="lyric">把音量调低一点</div>
+              <div class="progress">
+                <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+                <div class="times"><span id="timeCur">0:00</span><span id="timeDur">3:46</span></div>
+              </div>
+            </div>
+            <div class="controls">
+              <button class="ctrl" id="prevBtn" type="button" aria-label="上一首">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 20 9 12l10-8v16Z"/><path d="M5 19V5"/></svg>
+              </button>
+              <button class="ctrl ctrl-play" id="playBtn" type="button" aria-label="暂停">
+                <svg class="icon" id="playIcon" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+              </button>
+              <button class="ctrl" id="nextBtn" type="button" aria-label="下一首">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 4 10 8-10 8V4Z"/><path d="M19 5v14"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="stage-caption">
+          <span class="live"><span class="live-dot" id="liveDot"></span><span id="liveText">正在播放 · 桌面层预览</span></span>
+          <span>点击封面或控制键试试，不会播放声音</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="features">
+    <div class="wrap features-grid">
+      <div class="features-left">
+        <h2>一面会流动的封面墙</h2>
+        <p class="section-sub">没有播放时，桌面是一面安静的专辑墙；开始播放后，画面切到歌曲封面、歌词和控制条。暂停后它留在桌面上，等下一首歌。</p>
+        <p class="mini-note">
+          <svg class="icon icon-16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg>
+          封面来自你的歌单、最近播放与榜单；切换或刷新专辑墙通常需要 1–3 分钟。
+        </p>
+      </div>
+      <div class="feature-list">
+        <article class="feature">
+          <div class="feature-icon">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/></svg>
+          </div>
+          <div>
+            <h3>桌面层：当作壁纸播放</h3>
+            <p>封面墙铺在桌面图标后面。播放时显示当前歌曲、歌词和进度，暂停后收成一张小卡片，再点一下就能继续。</p>
+          </div>
+        </article>
+        <article class="feature">
+          <div class="feature-icon">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
+          </div>
+          <div>
+            <h3>全屏盖住：只留下这首歌</h3>
+            <p>播放时盖住整个屏幕，大封面、歌词、进度条和控制键都在。按 Esc 或移动鼠标，就回到桌面。</p>
+          </div>
+        </article>
+        <article class="feature">
+          <div class="feature-icon">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16"/><path d="M4 10h10"/><path d="M4 15h16"/><path d="M4 20h7"/></svg>
+          </div>
+          <div>
+            <h3>歌词跟着每一句走</h3>
+            <p>自动联网匹配歌词并高亮当前句。部分歌曲可能要等一会儿，或暂时找不到；打开“允许其他歌词来源”后，更多歌能匹配到歌词，不打开也不影响播放。</p>
+          </div>
+        </article>
+        <article class="feature">
+          <div class="feature-icon">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m21 15-5-4-6 5-3-2-4 3"/></svg>
+          </div>
+          <div>
+            <h3>也能放自己喜欢的封面</h3>
+            <p>从菜单栏或设置里导入图片，可以一次选多张，也可以选整个文件夹。导入的图片始终排在专辑墙最前面，成功或失败都会在屏幕顶部提示 3 秒。</p>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="control">
+    <div class="wrap control-grid">
+      <div class="control-copy">
+        <h2>播放键按下去，控制的是音乐</h2>
+        <p class="section-sub">系统媒体键经常被正在放视频的网页或 Bilibili 抢走。AlbumSaver 避开这条容易串线的路，直接找到正在放歌的那一个音乐软件。</p>
+        <ul class="control-points">
+          <li><svg class="icon icon-16" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5L20 6"/></svg><span>Bilibili、网页视频或其他播放器在放东西时，播放键仍然只作用于音乐。</span></li>
+          <li><svg class="icon icon-16" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5L20 6"/></svg><span>哪个平台开始播放就显示哪个；同时播放时按你设置的平台顺序选择。</span></li>
+        </ul>
+      </div>
+      <div class="signal-panel">
+        <div class="signal-top">
+          <span class="signal-label">系统媒体键</span>
+          <span class="keycaps" aria-hidden="true">
+            <span class="keycap"><svg viewBox="0 0 24 24"><path d="M19 20 9 12l10-8v16Z"/><path d="M5 19V5"/></svg></span>
+            <span class="keycap"><svg viewBox="0 0 24 24"><path d="m5 4 10 8-10 8V4Z"/><path d="M19 5v14"/></svg></span>
+            <span class="keycap">▶ / ⏸</span>
+          </span>
+        </div>
+        <div class="signal-tabs" role="tablist" aria-label="音乐平台控制方式">
+          <button class="signal-tab" role="tab" id="tab-apple" aria-selected="true" aria-controls="signalBody" data-platform="apple"><span class="dot"></span>Apple Music</button>
+          <button class="signal-tab" role="tab" id="tab-qq" aria-selected="false" aria-controls="signalBody" data-platform="qq" tabindex="-1"><span class="dot"></span>QQ音乐</button>
+          <button class="signal-tab" role="tab" id="tab-netease" aria-selected="false" aria-controls="signalBody" data-platform="netease" tabindex="-1"><span class="dot"></span>网易云音乐</button>
+        </div>
+        <div class="signal-body" id="signalBody" role="tabpanel" aria-live="polite">
+          <h3 id="signalTitle">Apple Music · 通过系统脚本直接控制</h3>
+          <p id="signalDesc">用自动化脚本读取正在播放的曲目、封面和进度，播放、暂停、上一首、下一首都直接生效。首次使用时在弹出的系统提示里点“好”，或在引导页一键授权。</p>
+          <div class="signal-meta">
+            <div>控制方式<strong id="signalHow">自动化脚本</strong></div>
+            <div>需要开启<strong id="signalPerm">自动化权限</strong></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="settings">
+    <div class="wrap settings-grid">
+      <div class="settings-copy">
+        <h2>设置，一页放完</h2>
+        <p class="section-sub">音乐平台顺序、专辑墙来源、运行方式、亮度和歌词都在同一页。没有多层菜单，也不用记快捷键，改完立即生效。</p>
+        <p class="mini-note">
+          <svg class="icon icon-16" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10"/><path d="M18 6h2"/><circle cx="16" cy="6" r="2"/><path d="M4 12h2"/><path d="M10 12h10"/><circle cx="8" cy="12" r="2"/><path d="M4 18h10"/><path d="M18 18h2"/><circle cx="16" cy="18" r="2"/></svg>
+          下面是可以点的设置页预览，拖动滑块或切换选项看看。
+        </p>
+      </div>
+      <div class="settings-window" aria-label="设置页预览">
+        <div class="win-bar">
+          <span class="win-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+          <span class="win-title">AlbumSaver 设置</span>
+        </div>
+        <div class="win-body">
+          <div class="field">
+            <div class="field-title">音乐平台 <small>越靠上优先级越高</small></div>
+            <div class="order-row">
+              <svg class="icon grip" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/></svg>
+              <span class="name">Apple Music</span><span class="rank">1</span>
+            </div>
+            <div class="order-row">
+              <svg class="icon grip" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/></svg>
+              <span class="name">QQ音乐</span><span class="rank">2</span>
+            </div>
+            <div class="order-row">
+              <svg class="icon grip" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/></svg>
+              <span class="name">网易云音乐</span><span class="rank">3</span>
+            </div>
+          </div>
+
+          <div class="field">
+            <div class="field-title">播放时</div>
+            <label class="radio-row"><input type="radio" name="mode" value="desktop" checked><span class="radio-dot"></span><span>桌面层（壁纸）</span></label>
+            <label class="radio-row"><input type="radio" name="mode" value="overlay"><span class="radio-dot"></span><span>全屏盖住</span></label>
+            <label class="radio-row"><input type="radio" name="mode" value="off"><span class="radio-dot"></span><span>关闭自动显示</span></label>
+          </div>
+
+          <div class="field">
+            <div class="field-title">亮度</div>
+            <div class="slider-row">
+              <label for="wallBright">当作壁纸时的专辑墙</label>
+              <input type="range" id="wallBright" min="15" max="100" value="82">
+              <output for="wallBright" id="wallBrightOut">82%</output>
+            </div>
+            <div class="slider-row">
+              <label for="musicBright">音乐播放画面</label>
+              <input type="range" id="musicBright" min="15" max="100" value="88">
+              <output for="musicBright" id="musicBrightOut">88%</output>
+            </div>
+          </div>
+
+          <div class="field">
+            <div class="field-title">歌词</div>
+            <label class="toggle-row">
+              <span class="txt">允许其他歌词来源<small>让部分歌曲更容易匹配到歌词，不打开也不影响使用</small></span>
+              <input type="checkbox" id="lyricsToggle" checked>
+              <span class="switch" aria-hidden="true"></span>
+            </label>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="download" id="install">
+    <div class="wrap">
+      <div class="download-panel">
+        <div>
+          <div class="dl-mark"><img src="assets/app-icon.png" alt="" width="34" height="34"><span>下载 AlbumSaver 1.0.0</span></div>
+          <h2>把下一首歌放到桌面上</h2>
+          <p class="lead">打开 DMG，把 AlbumSaver 拖进“应用程序”就能用。卸载时直接把它拖进废纸篓。</p>
+          <div class="dl-actions">
+            <a class="btn btn-light" href="downloads/AlbumSaver-1.0.0.dmg" download>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
+              下载 DMG
+            </a>
+            <a class="btn btn-ghost" href="downloads/安装说明.txt" target="_blank" rel="noopener">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg>
+              安装说明
+            </a>
+          </div>
+          <div class="dl-file-meta"><span>Version 1.0.0</span><span>3.2 MB</span><span>macOS 15.0 及以上</span></div>
+        </div>
+        <div>
+          <div class="steps">
+            <div class="step">
+              <span class="num">01</span>
+              <div><h3>打开 DMG</h3><p>把左边的 AlbumSaver 拖到右边的“应用程序”文件夹上。</p></div>
+            </div>
+            <div class="step">
+              <span class="num">02</span>
+              <div><h3>首次打开并放行</h3><p>双击后如果提示“无法验证开发者”，打开“系统设置 → 隐私与安全性”，点“仍要打开”。</p></div>
+            </div>
+            <div class="step">
+              <span class="num">03</span>
+              <div><h3>按引导授权</h3><p>Apple Music 需要自动化权限；用 QQ音乐控制播放时，还需要在引导页开启辅助功能。</p></div>
+            </div>
+          </div>
+          <p class="dl-note">
+            <svg class="icon icon-16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg>
+            <span>QQ音乐与网易云音乐的播放画面读取需要 macOS 15.4 或更新版本。本软件是免费个人项目，未做 Apple 公证。</span>
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="faq">
+    <div class="wrap faq-grid">
+      <div>
+        <h2>常见问题</h2>
+        <p class="section-sub">安装和使用时最容易遇到的几件事。</p>
+      </div>
+      <div class="faq-list">
+        <details class="faq-item" open>
+          <summary>支持哪些音乐软件<div class="plus" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></div></summary>
+          <p>Apple Music、QQ音乐、网易云音乐。三个平台都支持封面墙、播放画面和歌词；QQ音乐与网易云音乐的播放画面读取需要 macOS 15.4 或更新版本。</p>
+        </details>
+        <details class="faq-item">
+          <summary>为什么首次打开需要授权<div class="plus" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></div></summary>
+          <p>读取并控制 Apple Music 需要自动化权限；QQ音乐需要辅助功能权限，这样在 Bilibili 或网页占用系统媒体键时，播放键仍然作用于 QQ音乐。网易云音乐不需要额外权限。不授权也能打开应用，只是对应平台的控制或画面会受影响。</p>
+        </details>
+        <details class="faq-item">
+          <summary>专辑墙的封面从哪里来<div class="plus" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></div></summary>
+          <p>依次来自你导入的图片、正在使用的平台以及各平台的歌单、最近播放和榜单。只有一个音乐平台在线时，会自动把它的封面提到最前；全部来源不足时用榜单兜底。切换或刷新专辑墙通常需要 1–3 分钟。</p>
+        </details>
+        <details class="faq-item">
+          <summary>歌词显示不完整或很慢怎么办<div class="plus" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></div></summary>
+          <p>歌词需要联网获取，有些歌要多等一会儿，或者暂时找不到对应歌词。到设置里打开“允许其他歌词来源”可以让更多歌更快匹配到歌词；不打开也不影响使用。</p>
+        </details>
+        <details class="faq-item">
+          <summary>怎么卸载，会留下什么吗<div class="plus" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></div></summary>
+          <p>从菜单栏退出 AlbumSaver，然后把“应用程序”里的 AlbumSaver 拖进废纸篓。退出时它会还原之前替换过的桌面壁纸；歌词和封面缓存会留在用户资源库里，可以直接删除。</p>
+        </details>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <a class="footer-brand" href="#top"><img src="assets/app-icon.png" alt="" width="24" height="24"><span>AlbumSaver</span></a>
+      <nav class="footer-links" aria-label="页脚导航">
+        <a href="#features">桌面画面</a>
+        <a href="#control">播放控制</a>
+        <a href="#settings">设置</a>
+        <a href="#install">安装</a>
+        <a href="#faq">常见问题</a>
+      </nav>
+    </div>
+    <p class="footer-meta">© 2026 AlbumSaver · 免费个人项目 · macOS 15.0 及以上 · 支持 Apple Silicon 与 Intel。<br>
+    设计方法参考 <a href="https://github.com/heydamir/unslop" target="_blank" rel="noopener">unslop by Damir Sokolovsky（@heydamir，CC BY 4.0）</a>。</p>
+  </div>
+</footer>
+
+<script>
+(function(){
+  "use strict";
+  var reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  /* ---------- 专辑封面：8 张程序绘制的封面 ---------- */
+  var covers = [
+    {bg:"#2e3a2e", svg:'<circle cx="178" cy="104" r="78" fill="#efe3c8"/><rect x="42" y="196" width="132" height="18" fill="#c96a3d"/><rect x="42" y="226" width="70" height="8" fill="#efe3c8" opacity=".7"/><path d="M42 62h96" stroke="#efe3c8" stroke-width="2" opacity=".6"/><circle cx="178" cy="104" r="20" fill="#2e3a2e"/><text x="42" y="268" font-family="Georgia,serif" font-size="13" fill="#efe3c8" letter-spacing="2">SIDE A</text>'},
+    {bg:"#e9dcc3", svg:'<path d="M0 96c50-34 100-34 150 0s100 34 150 0v54c-50 34-100 34-150 0s-100-34-150 0Z" fill="#2d4c8a"/><path d="M0 176c50-34 100-34 150 0s100 34 150 0v46c-50 34-100 34-150 0s-100-34-150 0Z" fill="#b8731a"/><circle cx="232" cy="70" r="34" fill="#c96a3d"/><text x="40" y="268" font-family="Georgia,serif" font-size="13" fill="#2d4c8a" letter-spacing="3">NIGHT TRAIN</text>'},
+    {bg:"#b9582f", svg:'<circle cx="150" cy="128" r="82" fill="#f3e5c8"/><rect x="0" y="150" width="300" height="150" fill="#7c3320"/><rect x="0" y="150" width="300" height="8" fill="#f3e5c8" opacity=".5"/><circle cx="150" cy="128" r="54" fill="#e3a13c"/><path d="M36 58h64M36 240h96" stroke="#f3e5c8" stroke-width="2" opacity=".7"/><text x="36" y="272" font-family="Georgia,serif" font-size="13" fill="#f3e5c8" letter-spacing="2">SUNDAY</text>'},
+    {bg:"#1f2b45", svg:'<circle cx="196" cy="92" r="56" fill="#e8dfc9"/><circle cx="196" cy="92" r="56" fill="none" stroke="#e8dfc9" stroke-width="1" opacity=".4"/><path d="M32 186c44-26 88-26 132 0s88 26 132 0" stroke="#e3a13c" stroke-width="3" fill="none"/><path d="M32 208c44-26 88-26 132 0s88 26 132 0" stroke="#e8dfc9" stroke-width="1.5" fill="none" opacity=".55"/><path d="M32 228c44-26 88-26 132 0s88 26 132 0" stroke="#e8dfc9" stroke-width="1.5" fill="none" opacity=".3"/><circle cx="64" cy="62" r="3" fill="#e3a13c"/><text x="32" y="272" font-family="Georgia,serif" font-size="13" fill="#e8dfc9" letter-spacing="2">11:30 PM</text>'},
+    {bg:"#d5a094", svg:'<path d="M38 258V122a74 74 0 0 1 148 0v136Z" fill="#2a2118"/><circle cx="112" cy="122" r="34" fill="#e9dcc3"/><path d="M112 156v70" stroke="#e9dcc3" stroke-width="2" opacity=".6"/><circle cx="228" cy="82" r="42" fill="none" stroke="#2a2118" stroke-width="2"/><circle cx="228" cy="82" r="20" fill="#b9582f"/><text x="196" y="272" font-family="Georgia,serif" font-size="12" fill="#2a2118" letter-spacing="2">PAPER MOON</text>'},
+    {bg:"#d9a136", svg:'<rect x="40" y="48" width="98" height="98" fill="#3a2a17"/><rect x="162" y="48" width="98" height="98" fill="#f2e4c6"/><rect x="40" y="170" width="98" height="98" fill="#f2e4c6"/><rect x="162" y="170" width="98" height="98" fill="#3a2a17"/><circle cx="150" cy="158" r="40" fill="#b9582f"/><circle cx="150" cy="158" r="12" fill="#f2e4c6"/><text x="40" y="288" font-family="Georgia,serif" font-size="11" fill="#3a2a17" letter-spacing="2">AFTER RAIN</text>'},
+    {bg:"#1e4848", svg:'<g stroke="#eadfc8" stroke-width="2" opacity=".75"><path d="M20 80 140 20M20 140 180 20M20 200 220 20M20 260 260 20"/><path d="M160 280 280 220M120 280 280 200M80 280 280 180"/></g><circle cx="210" cy="92" r="44" fill="#e3a13c"/><circle cx="210" cy="92" r="28" fill="none" stroke="#1e4848" stroke-width="2"/><text x="24" y="270" font-family="Georgia,serif" font-size="12" fill="#eadfc8" letter-spacing="2">LOOP LINE</text>'},
+    {bg:"#a9b271", svg:'<rect x="112" y="54" width="76" height="168" rx="24" fill="#31402a"/><rect x="132" y="26" width="36" height="48" rx="10" fill="#31402a"/><path d="M188 112h44a16 16 0 0 1 16 16v46h-60Z" fill="#31402a"/><circle cx="60" cy="86" r="22" fill="#f2e4c6"/><circle cx="236" cy="228" r="16" fill="#c96a3d"/><path d="M42 60c14-10 30-10 44 0" stroke="#31402a" stroke-width="2" fill="none"/><text x="38" y="272" font-family="Georgia,serif" font-size="12" fill="#31402a" letter-spacing="2">SODA POP</text>'}
+  ];
+
+  function coverMarkup(i){
+    var c = covers[i % covers.length];
+    return '<svg viewBox="0 0 300 300" role="img" aria-label="专辑封面" preserveAspectRatio="xMidYMid slice" style="background:' + c.bg + '">' + c.svg + '</svg>';
+  }
+
+  /* ---------- 曲目与歌词（演示数据） ---------- */
+  var tracks = [
+    {title:"晚风收音机", artist:"陈默与灰色乐队", source:"Apple Music", duration:226, art:0,
+     lyrics:[[0,"把音量调低一点"],[0.17,"让晚风先进来"],[0.34,"旧唱针落下的地方"],[0.51,"城市慢慢暗了下来"],[0.68,"收音机里还有夏天"],[0.85,"在电波里轻轻摇摆"]]},
+    {title:"南方慢车", artist:"林知夏", source:"QQ音乐", duration:198, art:1,
+     lyrics:[[0,"火车开过第三座桥"],[0.2,"窗外的稻田往后退"],[0.4,"我把耳机分你一半"],[0.6,"这一站不用急着下"],[0.8,"南方总是慢半拍"]]},
+    {title:"琥珀色星期天", artist:"白日梦事务所", source:"网易云音乐", duration:242, art:2,
+     lyrics:[[0,"阳光停在旧木桌上"],[0.18,"咖啡凉了一半"],[0.36,"我们在星期天发呆"],[0.55,"把时间折成纸船"],[0.74,"慢慢漂过整个下午"]]},
+    {title:"十一点半的海", artist:"周屿", source:"Apple Music", duration:215, art:3,
+     lyrics:[[0,"十一点半的海边"],[0.2,"风把外套吹得鼓起来"],[0.4,"浪声盖过所有消息"],[0.6,"远处的灯塔还亮着"],[0.82,"再待一会儿就回去"]]},
+    {title:"纸上月亮", artist:"苏禾", source:"网易云音乐", duration:187, art:4,
+     lyrics:[[0,"我在纸上画一个月亮"],[0.2,"挂在你回家的路上"],[0.4,"云是蓝色的铅笔印"],[0.6,"风一吹就散成诗"],[0.8,"晚安 晚安"]]},
+    {title:"雨后便利店", artist:"小满", source:"QQ音乐", duration:204, art:5,
+     lyrics:[[0,"雨停在便利店的屋檐"],[0.18,"关东煮冒着小小的烟"],[0.36,"玻璃门映出整条街"],[0.54,"热牛奶捧在手心里"],[0.73,"今晚也不算太糟"]]},
+    {title:"午夜环线", artist:"陈默与灰色乐队", source:"Apple Music", duration:258, art:6,
+     lyrics:[[0,"末班地铁穿过城市心脏"],[0.18,"站台的灯一盏一盏"],[0.36,"耳机里是循环的副歌"],[0.54,"把疲惫留在下一站"],[0.74,"午夜环线 没有终点"]]},
+    {title:"橘子汽水", artist:"夏日信号", source:"QQ音乐", duration:176, art:7,
+     lyrics:[[0,"玻璃瓶里装满夏天"],[0.2,"气泡沿着吸管往上跑"],[0.4,"单车停在树荫下面"],[0.6,"你笑着说好热啊"],[0.8,"橘子汽水 冒泡的黄昏"]]}
+  ];
+
+  var wall = document.getElementById("wall");
+  var rows = 4;
+  for (var r = 0; r < rows; r++){
+    var rowEl = document.createElement("div");
+    rowEl.className = "wall-row" + (r % 2 ? " reverse" : "");
+    rowEl.style.setProperty("--dur", (64 + r * 9) + "s");
+    rowEl.style.animationDelay = (-r * 13) + "s";
+    for (var g = 0; g < 2; g++){
+      var group = document.createElement("div");
+      group.className = "wall-group";
+      for (var k = 0; k < 8; k++){
+        var idx = (k + r * 3) % tracks.length;
+        var tile = document.createElement("button");
+        tile.type = "button";
+        tile.className = "cover-tile";
+        tile.setAttribute("aria-label", "播放 " + tracks[idx].title);
+        tile.dataset.track = String(idx);
+        tile.innerHTML = coverMarkup(tracks[idx].art);
+        group.appendChild(tile);
+      }
+      rowEl.appendChild(group);
+    }
+    wall.appendChild(rowEl);
+  }
+  wall.addEventListener("click", function(e){
+    var tile = e.target.closest(".cover-tile");
+    if (!tile) return;
+    selectTrack(parseInt(tile.dataset.track, 10), true);
+  });
+
+  var elTitle = document.getElementById("nowTitle");
+  var elArtist = document.getElementById("nowArtist");
+  var elSource = document.getElementById("nowSource");
+  var elLyric = document.getElementById("lyric");
+  var elArt = document.getElementById("artwork");
+  var elFill = document.getElementById("progressFill");
+  var elCur = document.getElementById("timeCur");
+  var elDur = document.getElementById("timeDur");
+  var playBtn = document.getElementById("playBtn");
+  var playIcon = document.getElementById("playIcon");
+  var vinyl = document.getElementById("vinyl");
+  var liveDot = document.getElementById("liveDot");
+  var liveText = document.getElementById("liveText");
+  var rowEls = Array.prototype.slice.call(document.querySelectorAll(".wall-row"));
+
+  var current = 0;
+  var elapsed = 0;
+  var playing = true;
+  var lyricIndex = -1;
+  var lastFrame = 0;
+
+  function fmt(sec){
+    sec = Math.max(0, Math.floor(sec));
+    var m = Math.floor(sec / 60);
+    var s = sec % 60;
+    return m + ":" + (s < 10 ? "0" : "") + s;
+  }
+
+  function lyricAt(track, ratio){
+    var idx = 0;
+    for (var i = 0; i < track.lyrics.length; i++){
+      if (ratio >= track.lyrics[i][0]) idx = i;
+    }
+    return idx;
+  }
+
+  function renderTrack(animate){
+    var t = tracks[current];
+    elTitle.textContent = t.title;
+    elArtist.textContent = t.artist;
+    elSource.textContent = t.source;
+    elDur.textContent = fmt(t.duration);
+    elArt.innerHTML = coverMarkup(t.art);
+    lyricIndex = -1;
+    updateProgress(true);
+  }
+
+  function setLyric(idx, animate){
+    if (idx === lyricIndex) return;
+    lyricIndex = idx;
+    var t = tracks[current];
+    if (animate && !reduceMotion){
+      elLyric.classList.add("is-out");
+      setTimeout(function(){
+        elLyric.textContent = t.lyrics[Math.max(0, Math.min(t.lyrics.length - 1, idx))][1];
+        elLyric.classList.remove("is-out");
+      }, 160);
+    } else {
+      elLyric.textContent = t.lyrics[Math.max(0, Math.min(t.lyrics.length - 1, idx))][1];
+    }
+  }
+
+  function updateProgress(force){
+    var t = tracks[current];
+    var ratio = Math.min(1, elapsed / t.duration);
+    elFill.style.width = (ratio * 100).toFixed(1) + "%";
+    elCur.textContent = fmt(elapsed);
+    var idx = lyricAt(t, ratio);
+    if (idx !== lyricIndex) setLyric(idx, true);
+  }
+
+  function selectTrack(index, autoPlay){
+    current = ((index % tracks.length) + tracks.length) % tracks.length;
+    elapsed = 0;
+    if (autoPlay) setPlaying(true);
+    renderTrack(true);
+  }
+
+  function setPlaying(on){
+    playing = on;
+    playBtn.setAttribute("aria-label", playing ? "暂停" : "播放");
+    playIcon.innerHTML = playing
+      ? '<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>'
+      : '<path d="M8 5v14l11-7Z"/>';
+    vinyl.style.animationPlayState = playing ? "running" : "paused";
+    rowEls.forEach(function(el){ el.style.animationPlayState = playing ? "running" : "paused"; });
+    liveDot.style.background = playing ? "var(--accent)" : "#8d8272";
+    liveText.textContent = (playing ? "正在播放" : "已暂停") + " · 桌面层预览";
+    if (!reduceMotion) {
+      document.getElementById("stage").setAttribute("aria-label",
+        "AlbumSaver 桌面层预览：" + (playing ? "正在播放" : "已暂停") + "《" + tracks[current].title + "》");
+    }
+  }
+
+  playBtn.addEventListener("click", function(){ setPlaying(!playing); });
+  document.getElementById("prevBtn").addEventListener("click", function(){ selectTrack(current - 1, false); });
+  document.getElementById("nextBtn").addEventListener("click", function(){ selectTrack(current + 1, false); });
+  document.getElementById("artBtn").addEventListener("click", function(){ selectTrack(current + 1, true); });
+
+  function tick(now){
+    if (!lastFrame) lastFrame = now;
+    var dt = Math.min(0.25, (now - lastFrame) / 1000);
+    lastFrame = now;
+    if (playing){
+      elapsed += dt;
+      var t = tracks[current];
+      if (elapsed >= t.duration){
+        elapsed = 0;
+        current = (current + 1) % tracks.length;
+        renderTrack(true);
+      } else {
+        updateProgress(false);
+      }
+    }
+    requestAnimationFrame(tick);
+  }
+
+  renderTrack(false);
+  setPlaying(true);
+  requestAnimationFrame(tick);
+
+  /* ---------- 菜单栏时钟 ---------- */
+  function updateClock(){
+    var d = new Date();
+    var hh = String(d.getHours()).padStart(2, "0");
+    var mm = String(d.getMinutes()).padStart(2, "0");
+    document.getElementById("mbClock").textContent = hh + ":" + mm;
+  }
+  updateClock();
+  setInterval(updateClock, 20000);
+
+  /* ---------- 平台控制 tabs ---------- */
+  var platforms = {
+    apple: {
+      title: "Apple Music · 通过系统脚本直接控制",
+      desc: "用自动化脚本读取正在播放的曲目、封面和进度，播放、暂停、上一首、下一首都直接生效。首次使用时在弹出的系统提示里点“好”，或在引导页一键授权。",
+      how: "自动化脚本",
+      perm: "自动化权限"
+    },
+    qq: {
+      title: "QQ音乐 · 通过菜单项直接控制",
+      desc: "直接操作 QQ音乐菜单栏里的播放控制菜单项，不依赖系统当前选中的播放器。在 Bilibili 或网页播放视频时，播放键仍然作用于 QQ音乐。",
+      how: "辅助功能菜单",
+      perm: "辅助功能权限"
+    },
+    netease: {
+      title: "网易云音乐 · 通过应用协议直连",
+      desc: "通过网易云音乐自己的 orpheus 协议发送播放、暂停、切歌和进度指令，不经过系统媒体控制，也不需要额外授权。",
+      how: "应用协议直连",
+      perm: "无需额外权限"
+    }
+  };
+  var tabs = Array.prototype.slice.call(document.querySelectorAll(".signal-tab"));
+  var signalBody = document.getElementById("signalBody");
+  var signalTitle = document.getElementById("signalTitle");
+  var signalDesc = document.getElementById("signalDesc");
+  var signalHow = document.getElementById("signalHow");
+  var signalPerm = document.getElementById("signalPerm");
+  function selectPlatform(id, focus){
+    var p = platforms[id];
+    tabs.forEach(function(tab){
+      var on = tab.dataset.platform === id;
+      tab.setAttribute("aria-selected", on ? "true" : "false");
+      tab.tabIndex = on ? 0 : -1;
+      if (on && focus) tab.focus();
+    });
+    if (reduceMotion){
+      signalTitle.textContent = p.title;
+      signalDesc.textContent = p.desc;
+      signalHow.textContent = p.how;
+      signalPerm.textContent = p.perm;
+      return;
+    }
+    signalBody.classList.add("is-swapping");
+    setTimeout(function(){
+      signalTitle.textContent = p.title;
+      signalDesc.textContent = p.desc;
+      signalHow.textContent = p.how;
+      signalPerm.textContent = p.perm;
+      signalBody.classList.remove("is-swapping");
+    }, 180);
+  }
+  tabs.forEach(function(tab){
+    tab.addEventListener("click", function(){ selectPlatform(tab.dataset.platform, false); });
+    tab.addEventListener("keydown", function(e){
+      var i = tabs.indexOf(tab);
+      if (e.key === "ArrowRight" || e.key === "ArrowDown"){ e.preventDefault(); selectPlatform(tabs[(i + 1) % tabs.length].dataset.platform, true); }
+      if (e.key === "ArrowLeft" || e.key === "ArrowUp"){ e.preventDefault(); selectPlatform(tabs[(i - 1 + tabs.length) % tabs.length].dataset.platform, true); }
+    });
+  });
+
+  /* ---------- 设置页预览交互 ---------- */
+  function bindRange(id){
+    var input = document.getElementById(id);
+    var out = document.getElementById(id + "Out");
+    input.addEventListener("input", function(){
+      out.textContent = input.value + "%";
+      var pct = (input.value - input.min) / (input.max - input.min) * 100;
+      input.style.background = "linear-gradient(90deg, #1f1b16 " + pct + "%, #efe9df " + pct + "%)";
+    });
+    input.dispatchEvent(new Event("input"));
+  }
+  bindRange("wallBright");
+  bindRange("musicBright");
+
+  /* ---------- 移动端菜单 ---------- */
+  var toggle = document.getElementById("navToggle");
+  var menu = document.getElementById("mobileMenu");
+  toggle.addEventListener("click", function(){
+    var open = menu.classList.toggle("is-open");
+    toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    toggle.setAttribute("aria-label", open ? "关闭导航菜单" : "打开导航菜单");
+  });
+  menu.addEventListener("click", function(e){
+    if (e.target.tagName === "A"){
+      menu.classList.remove("is-open");
+      toggle.setAttribute("aria-expanded", "false");
+      toggle.setAttribute("aria-label", "打开导航菜单");
+    }
+  });
+})();
+</script>
+</body>
+</html>
