@@ -5,18 +5,17 @@ struct RootView: View {
     @ObservedObject var model: Model
     @ObservedObject var music: MusicBridge
     @ObservedObject var wall: WallModel
-    var showControls = true
-    var style: ViewStyle = .window
-    var insets = EdgeInsets()
-    var onControlsFrame: ((CGRect?) -> Void)? = nil
+    @ObservedObject var surface: WindowSurface
     var body: some View {
+        let style = surface.style
         // 全屏盖住时即使暂停也保留正在播放画面(带进度条/播放控制), 方便直接在全屏里恢复播放
         let showNow = music.musicRunning && music.track != nil && (music.playing || style == .overlay)
         ZStack {
             if showNow {
-                NowPlayingView(m: model, music: music, showControls: showControls, style: style, insets: insets, onControlsFrame: onControlsFrame).transition(.opacity)
+                NowPlayingView(m: model, music: music, showControls: surface.showControls, style: style,
+                               insets: surface.insets, onControlsFrame: surface.onControlsFrame).transition(.opacity)
             } else if music.ready {
-                CoverWallView(wall: wall, style: style, insets: insets).transition(.opacity)
+                CoverWallView(wall: wall, style: style, insets: surface.insets).transition(.opacity)
             } else {
                 Color.black
             }

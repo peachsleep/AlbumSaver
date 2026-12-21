@@ -4,7 +4,9 @@ let package = Package(
     name: "AlbumSaver",
     platforms: [.macOS(.v15)],
     targets: [
-        .executableTarget(name: "AlbumSaver", path: "Sources/AlbumSaver",
+        .target(name: "MediaRemoteBridge", path: "Sources/MediaRemoteBridge",
+                publicHeadersPath: "include"),
+        .executableTarget(name: "AlbumSaver", dependencies: ["MediaRemoteBridge"], path: "Sources/AlbumSaver",
                           swiftSettings: [.swiftLanguageMode(.v5)])
     ]
 )

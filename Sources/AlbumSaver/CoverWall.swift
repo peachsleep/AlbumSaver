@@ -8,26 +8,48 @@ final class WallModel: ObservableObject {
     @Published var loading = false
     private let lib = CoverLibrary()
     private var loadTask: Task<Void, Never>?
+    private var warmTask: Task<Void, Never>?
     private var loadGeneration = 0
 
     func loadIfNeeded() {
         guard covers.isEmpty, !loading else { return }
-        reload()
+        startLoad()
     }
 
+    /// 手动刷新(设置页按钮 / 导入图片后): 重新取一次封面
     func reload() {
+        cancelLoading()
+        covers = []
+        startLoad()
+    }
+
+    private func startLoad() {
         guard !loading else { return }
         loading = true
         loadGeneration += 1
         let gen = loadGeneration
         loadTask?.cancel()
-        NSLog("AS wall reload begin")
+        NSLog("AS wall load begin gen=\(gen)")
         loadTask = Task { [weak self] in
             guard let self else { return }
-            // 先立即显示磁盘里已有的缩略图, 再在后台补齐; 未打开封面墙时不触发任何加载
+            // 先看磁盘里已有的缩略图
             let quick = await lib.loadQuick(limit: 48)
             if Task.isCancelled || self.loadGeneration != gen { return }
-            if !quick.isEmpty { self.covers = quick }
+            if !quick.isEmpty {
+                // 封面墙一旦显示出来就不再自动替换: 先在后台把剩余封面写入磁盘缓存(下次刷新/启动可用), 不回写当前显示
+                self.covers = quick
+                self.loading = false
+                self.loadTask = nil
+                self.warmTask?.cancel()
+                self.warmTask = Task { [weak self] in
+                    guard let self else { return }
+                    _ = await self.lib.load()
+                    _ = self
+                }
+                NSLog("AS wall shown from cache \(quick.count) covers; warming cache in background")
+                return
+            }
+            // 本地缓存为空时等完整结果, 一次显示到位
             let cs = await lib.load()
             if Task.isCancelled || self.loadGeneration != gen { return }
             self.covers = cs
@@ -41,14 +63,15 @@ final class WallModel: ObservableObject {
     func cancelLoading() {
         loadGeneration += 1
         loadTask?.cancel()
+        warmTask?.cancel()
         loadTask = nil
+        warmTask = nil
         loading = false
     }
 
     func importImages(_ urls: [URL]) {
         Task {
             _ = await lib.importImages(urls)
-            self.cancelLoading()
             self.reload()
         }
     }

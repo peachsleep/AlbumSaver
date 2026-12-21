@@ -1,30 +1,7 @@
 import Foundation
 import AppKit
-
-struct TrackInfo: Equatable {
-    var name: String, artist: String, album: String, duration: Double
-    var key: String { "\(name)|\(artist)|\(album)" }
-    var albumKey: String { "\(artist)|\(album)" }
-}
-
-/// 串行执行 AppleScript。NSAppleScript 不是线程安全的, 之前轮询/控制/取封面在多个后台线程同时执行可能互相干扰或失效;
-/// 统一排到同一个串行队列, 执行完才回调, 这样调用方的"进行中"标志不会因为卡住而永远不清。
-final class AppleScriptRunner: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "local.albumsaver.applescript", qos: .userInitiated)
-
-    private static func execute(_ source: String) -> NSAppleEventDescriptor? {
-        var err: NSDictionary?
-        let r = NSAppleScript(source: source)?.executeAndReturnError(&err)
-        if let err { NSLog("AS AppleScript error: \(err)") }
-        return r
-    }
-
-    func run(_ source: String, completion: @escaping @Sendable (NSAppleEventDescriptor?) -> Void) {
-        queue.async {
-            completion(Self.execute(source))
-        }
-    }
-}
+import Combine
+import MediaRemoteBridge
 
 @MainActor
 final class MusicBridge: ObservableObject {
@@ -37,154 +14,497 @@ final class MusicBridge: ObservableObject {
     var adjustingVolume = false
     @Published var artwork: NSImage?
     @Published var artworkKey = ""
-    private var fetchingKey = ""
-    private var attempts: [String: Int] = [:]
+    @Published private(set) var activePlatform: MusicPlatform?
+
     private(set) var basePosition: Double = 0
     private(set) var baseTime = Date()
-    private var timer: Timer?
-    private var pollInFlight = false
-    private let runner = AppleScriptRunner()
 
     var position: Double {
-        playing ? basePosition + Date().timeIntervalSince(baseTime) : basePosition
+        let dur = track?.duration ?? 0
+        let p = playing ? basePosition + Date().timeIntervalSince(baseTime) : basePosition
+        return dur > 0 ? min(max(0, p), dur) : max(0, p)
+    }
+
+    private let settings = PlatformSettings.shared
+    private let runner = AppleScriptRunner()
+    private let mediaQueue = DispatchQueue(label: "local.albumsaver.media", qos: .userInitiated, attributes: .concurrent)
+    private var timer: Timer?
+    private var bag = Set<AnyCancellable>()
+    private var observers: [NSObjectProtocol] = []
+    private var pollInFlight = false
+    private var pollGeneration = 0
+    private var snapshots: [MusicPlatform: PlatformSnapshot] = [:]
+    private var focusPlatform: MusicPlatform?
+    private var pollDebounce: DispatchWorkItem?
+
+    // 各平台封面内存缓存
+    private var artCache: [String: NSImage] = [:]
+    private var artOrder: [String] = []
+    private var artInFlight = Set<String>()
+    private var artAttempts: [String: Int] = [:]
+    private var artDesiredKey = ""
+    private let artMaxAttempts = 5
+    private let artCacheLimit = 16
+
+    private enum MediaCommand {
+        case play, pause, togglePlayPause, nextTrack, previousTrack, seek(Double)
     }
 
     func start() {
-        poll()
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.poll() }
+        if ASMediaRemote.isAvailable {
+            ASMediaRemote.registerForNowPlayingNotifications()
         }
-        DistributedNotificationCenter.default().addObserver(
+        let center = NotificationCenter.default
+        for name in ["kMRMediaRemoteNowPlayingInfoDidChangeNotification",
+                     "kMRMediaRemoteNowPlayingApplicationDidChangeNotification",
+                     "kMRMediaRemoteNowPlayingApplicationIsPlayingDidChangeNotification",
+                     "kMRMediaRemoteNowPlayingPlaybackQueueDidChangeNotification"] {
+            observers.append(center.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.requestPoll(delay: 0.12) }
+            })
+        }
+        observers.append(DistributedNotificationCenter.default().addObserver(
             forName: .init("com.apple.Music.playerInfo"), object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.requestPoll(delay: 0.12) }
+            })
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            observers.append(wsCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                guard let bid = app?.bundleIdentifier,
+                      MusicPlatform.allCases.contains(where: { $0.bundleID == bid }) else { return }
+                MainActor.assumeIsolated { self?.requestPoll(delay: 0.15) }
+            })
+        }
+        settings.$order.dropFirst().sink { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // 调整优先级后立即按新顺序重新选择(包括暂停中的平台)
+                self.focusPlatform = nil
+                self.reevaluateSelection()
+            }
+        }.store(in: &bag)
+
+        poll()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.poll() }
         }
     }
 
-    private static let infoScript = """
-    if application "Music" is not running then return {"off"}
-    set sysVol to output volume of (get volume settings)
-    tell application "Music"
-      set pstate to player state as text
-      if pstate is "stopped" then return {pstate}
-      try
-        set t to current track
-        return {pstate, name of t, artist of t, album of t, duration of t, player position, sysVol}
-      on error
-        return {"stopped"}
-      end try
-    end tell
-    """
+    private func requestPoll(delay: TimeInterval = 0.12) {
+        pollDebounce?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.poll() }
+        }
+        pollDebounce = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
 
-    private static let artScript = """
-    tell application "Music"
-      try
-        set t to current track
-        return {artist of t, album of t, raw data of artwork 1 of t}
-      on error
-        return {}
-      end try
-    end tell
-    """
-
-    func command(_ cmd: String) {
-        runner.run("if application \"Music\" is running then tell application \"Music\" to \(cmd)") { [weak self] _ in
-            Task { @MainActor in self?.poll() }
+    private func pollLater(_ seconds: Double) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            MainActor.assumeIsolated { self?.poll() }
         }
     }
-    func next() { command("next track") }
-    func previous() { command("previous track") }
+
+    /// 一次轮询: 同时查询所有正在运行的平台, 等全部返回后在主线程一次性决定显示哪个,
+    /// 避免中间状态造成界面在平台之间来回闪。
+    func poll() {
+        guard !pollInFlight else { return }
+        pollInFlight = true
+        pollGeneration += 1
+        let gen = pollGeneration
+        let collector = PollCollector()
+        let group = DispatchGroup()
+
+        var runningBundles = Set<String>()
+        for app in NSWorkspace.shared.runningApplications {
+            if let b = app.bundleIdentifier { runningBundles.insert(b) }
+        }
+        var scriptableRunning = false
+
+        for platform in [MusicPlatform.appleMusic, .spotify] {
+            if runningBundles.contains(platform.bundleID) {
+                scriptableRunning = true
+                group.enter()
+                runner.run(PlayerScripts.infoScript(for: platform)) { d in
+                    let snap = PlayerScripts.parse(platform: platform, d)
+                    collector.set(snap, for: platform)
+                    collector.setVolume(snap.volume)
+                    group.leave()
+                }
+            } else {
+                collector.set(.notRunning, for: platform)
+            }
+        }
+        if !scriptableRunning {
+            group.enter()
+            runner.run(PlayerScripts.volumeOnly) { d in
+                if let d {
+                    let v = d.doubleValue != 0 ? d.doubleValue : Double(d.int32Value)
+                    collector.setVolume(v)
+                }
+                group.leave()
+            }
+        }
+        for platform in [MusicPlatform.qqMusic, .netease] {
+            if runningBundles.contains(platform.bundleID) {
+                group.enter()
+                let p = platform
+                mediaQueue.async {
+                    let snap = MediaRemoteAdapter.probe(p)
+                    collector.set(snap, for: p)
+                    group.leave()
+                }
+            } else {
+                collector.set(.notRunning, for: platform)
+            }
+        }
+
+        group.notify(queue: .main) { [weak self] in
+            MainActor.assumeIsolated { self?.finishPoll(collector, generation: gen) }
+        }
+    }
+
+    private func finishPoll(_ collector: PollCollector, generation: Int) {
+        pollInFlight = false
+        guard generation == pollGeneration else { return }
+        if !ready { ready = true }
+        let data = collector.take()
+        var startedPlaying: [MusicPlatform] = []
+        for (p, s) in data.results {
+            let old = snapshots[p]
+            snapshots[p] = s
+            // 新开始播放/切歌的平台优先显示; 多个同时开始则按设置顺序挑一个
+            if s.playing, let t = s.track, !t.name.isEmpty,
+               !(old?.playing == true && old?.track == t) {
+                startedPlaying.append(p)
+            }
+        }
+        if let p = settings.order.first(where: { startedPlaying.contains($0) }) {
+            focusPlatform = p
+        }
+        if let v = data.volume, !adjustingVolume, abs(v - volume) > 0.01 {
+            volume = v
+        }
+        reevaluateSelection()
+    }
+
+    /// 选择当前显示的平台:
+    /// - 有平台在播放: 保持最近开始播放的那个; 否则按设置里的顺序优先级挑在播放的平台
+    /// - 没有平台播放: 保持上一次在播放的平台(暂停后迷你条继续显示它); 它关闭后再按顺序选暂停中的平台
+    private func reevaluateSelection() {
+        let order = settings.order
+        func hasTrack(_ p: MusicPlatform) -> Bool {
+            guard let s = snapshots[p], s.running, let t = s.track, !t.name.isEmpty else { return false }
+            return true
+        }
+        let playingPlatforms = order.filter { p in snapshots[p]?.playing == true && hasTrack(p) }
+        let pausedPlatforms = order.filter { p in hasTrack(p) && snapshots[p]?.playing != true }
+        let anyRunning = MusicPlatform.allCases.contains { snapshots[$0]?.running == true }
+
+        // 有平台在播放: 优先保持当前正在播放的平台(最近开始播放的那个);
+        // 当前平台没在播放时按设置顺序挑优先级最高的在播放平台
+        if let f = focusPlatform, playingPlatforms.contains(f), let s = snapshots[f] {
+            apply(platform: f, snapshot: s)
+            return
+        }
+        if let p = playingPlatforms.first, let s = snapshots[p] {
+            focusPlatform = p
+            apply(platform: p, snapshot: s)
+            return
+        }
+        if let f = focusPlatform, pausedPlatforms.contains(f), let s = snapshots[f] {
+            apply(platform: f, snapshot: s)
+            return
+        }
+        if let p = pausedPlatforms.first, let s = snapshots[p] {
+            focusPlatform = p
+            apply(platform: p, snapshot: s)
+            return
+        }
+        // 没有可显示的运行中平台: 保留上一次曲目供迷你条继续操作, 只更新运行/播放状态
+        if musicRunning != anyRunning { musicRunning = anyRunning }
+        if playing {
+            basePosition = position
+            baseTime = Date()
+            playing = false
+        }
+    }
+
+    private func apply(platform p: MusicPlatform, snapshot s: PlatformSnapshot) {
+        guard let newTrack = s.track else { return }
+        let newPlaying = s.playing
+        let dt = newPlaying ? max(0, Date().timeIntervalSince(s.capturedAt)) : 0
+        var pos = max(0, s.position + dt)
+        if newTrack.duration > 0 { pos = min(pos, newTrack.duration) }
+
+        if activePlatform != p { activePlatform = p }
+        if musicRunning != true { musicRunning = true }
+        if playing != newPlaying { playing = newPlaying }
+        if track != newTrack { track = newTrack }
+        basePosition = pos
+        baseTime = Date()
+        updateArtwork(for: p, snapshot: s)
+    }
+
+    // MARK: - 封面
+
+    private func artworkCacheKey(for platform: MusicPlatform, track: TrackInfo) -> String {
+        let album = track.albumKey.isEmpty ? track.name : track.albumKey
+        return "\(platform.rawValue)|\(album)"
+    }
+
+    private func updateArtwork(for platform: MusicPlatform, snapshot s: PlatformSnapshot) {
+        guard let t = s.track else { return }
+        let key = artworkCacheKey(for: platform, track: t)
+        artDesiredKey = key
+        if let cached = artCache[key] {
+            if artworkKey != key {
+                artwork = cached
+                artworkKey = key
+            }
+            return
+        }
+        if artInFlight.contains(key) { return }
+        if artAttempts[key, default: 0] >= artMaxAttempts {
+            let noneKey = "none|\(key)"
+            if artworkKey != noneKey {
+                artwork = nil
+                artworkKey = noneKey
+            }
+            return
+        }
+        artInFlight.insert(key)
+        fetchArtwork(platform: platform, track: t, snapshot: s, key: key) { [weak self] img in
+            guard let self else { return }
+            self.artInFlight.remove(key)
+            if let img {
+                self.artAttempts[key] = nil
+                self.storeArtwork(img, for: key)
+                if self.artDesiredKey == key {
+                    self.artwork = img
+                    self.artworkKey = key
+                }
+            } else {
+                let n = self.artAttempts[key, default: 0] + 1
+                self.artAttempts[key] = n
+                if self.artDesiredKey == key, n >= self.artMaxAttempts {
+                    self.artwork = nil
+                    self.artworkKey = "none|\(key)"
+                }
+            }
+        }
+    }
+
+    private func storeArtwork(_ img: NSImage, for key: String) {
+        artCache[key] = img
+        artOrder.removeAll { $0 == key }
+        artOrder.append(key)
+        while artOrder.count > artCacheLimit {
+            let old = artOrder.removeFirst()
+            artCache.removeValue(forKey: old)
+            artAttempts.removeValue(forKey: old)
+        }
+    }
+
+    /// 回调始终在主线程调用; 切换平台/曲目时保留旧封面直到新封面下载完成, 交给 SwiftUI 做淡入淡出
+    private func fetchArtwork(platform: MusicPlatform, track: TrackInfo, snapshot: PlatformSnapshot, key: String, completion: @escaping (NSImage?) -> Void) {
+        switch platform {
+        case .appleMusic:
+            let script = """
+            if application "Music" is not running then return {}
+            tell application "Music"
+              try
+                set t to current track
+                set a to artist of t
+                set al to album of t
+                return {a, al, raw data of artwork 1 of t}
+              on error
+                return {}
+              end try
+            end tell
+            """
+            runner.run(script) { d in
+                var image: NSImage?
+                if let d, d.numberOfItems >= 3,
+                   let a = d.atIndex(1)?.stringValue, let al = d.atIndex(2)?.stringValue,
+                   "\(a)|\(al)" == track.albumKey,
+                   let data = d.atIndex(3)?.data, !data.isEmpty {
+                    image = NSImage(data: data)
+                }
+                Task { @MainActor in completion(image) }
+            }
+        case .spotify:
+            if let data = snapshot.artworkData, let img = NSImage(data: data) {
+                completion(img)
+                return
+            }
+            guard let url = snapshot.artworkURL else { completion(nil); return }
+            Task {
+                var req = URLRequest(url: url, timeoutInterval: 10)
+                req.setValue("AlbumSaver/0.1 (personal use)", forHTTPHeaderField: "User-Agent")
+                let data = (try? await URLSession.shared.data(for: req))?.0
+                let img = data.flatMap { NSImage(data: $0) }
+                completion(img)
+            }
+        case .qqMusic, .netease:
+            let bundle = platform.bundleID
+            mediaQueue.async {
+                var image: NSImage?
+                if let data = snapshot.artworkData, let img = NSImage(data: data) { image = img }
+                if image == nil,
+                   let r = ASMediaRemote.query(bundleID: bundle, timeout: 1.2, includeArtwork: true),
+                   r.hasInfo, let data = r.artworkData, !data.isEmpty,
+                   (r.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == track.name,
+                   (r.artist ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == track.artist,
+                   (r.album ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == track.album,
+                   let img = NSImage(data: data) {
+                    image = img
+                }
+                DispatchQueue.main.async { completion(image) }
+            }
+        }
+    }
+
+    // MARK: - 控制
+
+    private func isRunning(_ p: MusicPlatform) -> Bool {
+        NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == p.bundleID }
+    }
+
+    private func sendScript(_ p: MusicPlatform, _ command: String) {
+        let target = p == .appleMusic ? "application \"Music\"" : "application \"Spotify\""
+        let src = "if \(target) is running then tell \(target) to \(command)"
+        runner.run(src) { [weak self] _ in
+            Task { @MainActor in self?.pollLater(0.2) }
+        }
+    }
+
+    private func sendMedia(_ cmd: MediaCommand, to p: MusicPlatform) {
+        guard ASMediaRemote.isAvailable, isRunning(p) else { return }
+        let bundle = p.bundleID
+        mediaQueue.async { [weak self] in
+            var ok = false
+            switch cmd {
+            case .play: ok = ASMediaRemote.play(bundleID: bundle)
+            case .pause: ok = ASMediaRemote.pause(bundleID: bundle)
+            case .togglePlayPause: ok = ASMediaRemote.togglePlayPause(bundleID: bundle)
+            case .nextTrack: ok = ASMediaRemote.nextTrack(bundleID: bundle)
+            case .previousTrack: ok = ASMediaRemote.previousTrack(bundleID: bundle)
+            case .seek(let t): ok = ASMediaRemote.seek(bundleID: bundle, toTime: t)
+            }
+            if !ok { NSLog("AS media command failed \(cmd) for \(bundle)") }
+            Task { @MainActor in self?.pollLater(0.25) }
+        }
+    }
+
+    func next() {
+        guard let p = activePlatform else { return }
+        if p.isScriptable { sendScript(p, "next track") }
+        else { sendMedia(.nextTrack, to: p) }
+    }
+
+    func previous() {
+        guard let p = activePlatform else { return }
+        if p.isScriptable { sendScript(p, "previous track") }
+        else { sendMedia(.previousTrack, to: p) }
+    }
+
     func togglePlay() {
-        basePosition = position; baseTime = Date(); playing.toggle()
-        command("playpause")
+        guard let p = activePlatform else { return }
+        basePosition = position
+        baseTime = Date()
+        playing.toggle()
+        if p.isScriptable { sendScript(p, "playpause") }
+        else { sendMedia(.togglePlayPause, to: p) }
     }
+
     func seek(to s: Double) {
-        basePosition = s; baseTime = Date()
-        command("set player position to \(s)")
+        guard let p = activePlatform else { return }
+        basePosition = s
+        baseTime = Date()
+        if p.isScriptable { sendScript(p, "set player position to \(s)") }
+        else { sendMedia(.seek(s), to: p) }
     }
+
     func setVolume(_ v: Double) {
         volume = v
         runner.run("set volume output volume \(Int(v))") { _ in }
     }
 
-    /// 从桌面迷你窗操作: Music 没运行时先启动它再执行; 上一首/下一首会确保开始播放, 之后恢复轮询
+    /// 从桌面迷你窗操作: 当前平台没运行时先启动它再执行; 上一首/下一首会确保开始播放, 之后恢复轮询
     func performFromMini(_ action: MiniPlaybackAction) {
-        if action == .playPause, musicRunning {
-            togglePlay()
-            return
-        }
-        let src: String
-        switch action {
-        case .previous:
-            src = "tell application \"Music\"\n  try\n    previous track\n  end try\n  play\nend tell"
-        case .next:
-            src = "tell application \"Music\"\n  try\n    next track\n  end try\n  play\nend tell"
-        case .playPause:
-            src = "tell application \"Music\"\n  play\nend tell"
-        }
-        runner.run(src) { [weak self] _ in
-            Task { @MainActor in
-                self?.poll()
-                // Music 刚启动时状态可能还没稳定, 稍后再读一次
-                try? await Task.sleep(nanoseconds: 700_000_000)
-                self?.poll()
-            }
-        }
-    }
+        guard let p = activePlatform else { return }
+        let running = isRunning(p)
 
-    func poll() {
-        guard !pollInFlight else { return }
-        pollInFlight = true
-        runner.run(Self.infoScript) { [weak self] d in
-            Task { @MainActor in
-                guard let self else { return }
-                self.pollInFlight = false
-                self.apply(d)
+        if p.isScriptable {
+            if action == .playPause, running {
+                togglePlay()
+                return
             }
-        }
-    }
-
-    private func apply(_ d: NSAppleEventDescriptor?) {
-        if !ready { ready = true }
-        guard let d, d.numberOfItems >= 1, let pstate = d.atIndex(1)?.stringValue else { return }
-        let running = pstate != "off"
-        if musicRunning != running { musicRunning = running }
-        guard pstate == "playing" || pstate == "paused", d.numberOfItems >= 7 else {
-            if playing { playing = false }
-            return
-        }
-        let t = TrackInfo(name: d.atIndex(2)?.stringValue ?? "",
-                          artist: d.atIndex(3)?.stringValue ?? "",
-                          album: d.atIndex(4)?.stringValue ?? "",
-                          duration: d.atIndex(5)?.doubleValue ?? 0)
-        basePosition = d.atIndex(6)?.doubleValue ?? 0
-        let newVolume = d.atIndex(7)?.doubleValue ?? volume
-        // 只有数值真的变化才写 @Published, 避免每秒无意义地让整个画面重新求值
-        if !adjustingVolume, abs(newVolume - volume) > 0.01 { volume = newVolume }
-        baseTime = Date()
-        let newPlaying = (pstate == "playing")
-        if playing != newPlaying { playing = newPlaying }
-        if t != track { track = t }
-        if artworkKey != t.albumKey, fetchingKey != t.albumKey, attempts[t.albumKey, default: 0] < 6 { fetchArtwork(for: t.albumKey) }
-    }
-
-    private func fetchArtwork(for key: String) {
-        fetchingKey = key
-        attempts[key, default: 0] += 1
-        runner.run(Self.artScript) { [weak self] d in
-            var gotKey = "", img: NSImage?
-            if let d, d.numberOfItems >= 3 {
-                gotKey = "\(d.atIndex(1)?.stringValue ?? "")|\(d.atIndex(2)?.stringValue ?? "")"
-                if let data = d.atIndex(3)?.data, !data.isEmpty { img = NSImage(data: data) }
+            let target = p == .appleMusic ? "application \"Music\"" : "application \"Spotify\""
+            let body: String
+            switch action {
+            case .previous: body = "try\n    previous track\n  end try\n  play"
+            case .next: body = "try\n    next track\n  end try\n  play"
+            case .playPause: body = "play"
             }
-            Task { @MainActor in
-                guard let self else { return }
-                if self.fetchingKey == key { self.fetchingKey = "" }
-                // 只接受与请求专辑一致的封面; 失败或已切歌则下一次轮询自动重试
-                if gotKey == key, let img {
-                    self.artwork = img
-                    self.artworkKey = key
+            let src = "tell \(target)\n  \(body)\nend tell"
+            runner.run(src) { [weak self] _ in
+                Task { @MainActor in
+                    self?.pollLater(0.25)
+                    self?.pollLater(0.9)
+                    self?.pollLater(1.7)
                 }
             }
+            return
+        }
+
+        // MediaRemote 平台(QQ音乐 / 网易云音乐)
+        if running {
+            if action == .playPause {
+                basePosition = position; baseTime = Date()
+                if playing {
+                    playing = false
+                    sendMedia(.togglePlayPause, to: p)
+                } else {
+                    playing = true
+                    sendMedia(.play, to: p)
+                }
+            } else {
+                sendMedia(action == .next ? .nextTrack : .previousTrack, to: p)
+            }
+            return
+        }
+
+        launchPlatform(p) { [weak self] in
+            guard let self else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) { [weak self] in
+                guard let self else { return }
+                switch action {
+                case .playPause:
+                    self.sendMedia(.play, to: p)
+                case .next:
+                    self.sendMedia(.nextTrack, to: p)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.sendMedia(.play, to: p) }
+                case .previous:
+                    self.sendMedia(.previousTrack, to: p)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.sendMedia(.play, to: p) }
+                }
+            }
+        }
+    }
+
+    private func launchPlatform(_ p: MusicPlatform, completion: @escaping () -> Void) {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: p.bundleID) else {
+            NSLog("AS platform app not found: \(p.bundleID)")
+            return
+        }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = false
+        NSWorkspace.shared.openApplication(at: url, configuration: cfg) { _, err in
+            if let err { NSLog("AS launch \(p.bundleID) failed: \(err)") }
+            DispatchQueue.main.async { completion() }
         }
     }
 }

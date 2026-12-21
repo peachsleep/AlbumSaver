@@ -27,6 +27,32 @@ final class SettingsRouter: ObservableObject {
     @Published var isPresented = false
 }
 
+enum SurfaceKind { case window, desktop, overlay }
+
+/// 控制某个窗口里 RootView 的呈现方式(主窗口 / 桌面层 / 全屏盖住)以及切换不重建视图
+@MainActor
+final class WindowSurface: ObservableObject {
+    @Published var kind: SurfaceKind
+    @Published var insets: EdgeInsets
+    var onControlsFrame: ((CGRect?) -> Void)?
+
+    init(kind: SurfaceKind, insets: EdgeInsets = EdgeInsets(), onControlsFrame: ((CGRect?) -> Void)? = nil) {
+        self.kind = kind
+        self.insets = insets
+        self.onControlsFrame = onControlsFrame
+    }
+
+    var style: ViewStyle {
+        switch kind {
+        case .window: return .window
+        case .desktop: return .desktop
+        case .overlay: return .overlay
+        }
+    }
+
+    var showControls: Bool { kind != .desktop }
+}
+
 @MainActor
 final class Core {
     static let shared = Core()
@@ -46,8 +72,9 @@ final class Core {
             w.isReleasedWhenClosed = false
             w.minSize = NSSize(width: 720, height: 450)
             w.backgroundColor = .black
+            let surface = WindowSurface(kind: .window)
             w.contentView = NSHostingView(rootView: ZStack(alignment: .topTrailing) {
-                RootView(model: model, music: model.music, wall: wall)
+                RootView(model: model, music: model.music, wall: wall, surface: surface)
                 SettingsButton(display: display, wall: wall, router: settings)
             })
             w.center()
@@ -84,8 +111,15 @@ final class DisplayController: ObservableObject {
     var mode: DisplayMode { DisplayMode(rawValue: modeRaw) ?? .desktop }
 
     private enum Shown { case none, desktop, overlay }
+    private struct DisplayWindow {
+        let window: SaverWindow
+        let surface: WindowSurface
+        let screen: NSScreen
+    }
     private var shown = Shown.none
-    private var windows: [NSWindow] = []
+    /// 当前窗口实际呈现的类型(用于桌面层↔全屏盖住时原地复用窗口, 不重建封面墙)
+    private var windowKind = Shown.none
+    private var windows: [DisplayWindow] = []
     private var strips: [NSWindow] = []
     private weak var core: Core?
     private var bag = Set<AnyCancellable>()
@@ -246,7 +280,7 @@ final class DisplayController: ObservableObject {
                 // 关闭 Music 后: 还原壁纸, 把进度条滑到左上角迷你条
                 let from = controls.currentFrame
                 let miniScreen = controls.currentScreen
-                if shown == .desktop { hide() }
+                hide()   // 也包含刚从全屏盖住退出、仍保留的窗口
                 showMini(music: m, from: from, screen: miniScreen)
             }
         case .overlay:
@@ -280,8 +314,10 @@ final class DisplayController: ObservableObject {
         dismissed = false
         let m = core.model.music
         m.performFromMini(action)
-        // 如果 Music 没能在几秒内播放起来, 把迷你条重新显示出来, 避免无从操作
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+        // 如果平台没能在几秒内播放起来, 把迷你条重新显示出来, 避免无从操作
+        // (QQ音乐/网易云音乐如果是从关闭状态新启动, 冷启动可能更久一些)
+        let fallbackDelay: TimeInterval = (m.activePlatform?.isScriptable ?? true) ? 2.5 : 5.5
+        DispatchQueue.main.asyncAfter(deadline: .now() + fallbackDelay) { [weak self] in
             guard let self, let core = self.core, !self.shuttingDown else { return }
             let m = core.model.music
             if !m.playing, self.shown != .overlay, self.mode != .off, m.track != nil {
@@ -313,36 +349,101 @@ final class DisplayController: ObservableObject {
     private func rebuild() {
         let s = shown
         guard s != .none else { return }
-        shown = .none; closeWindows(); show(s)
+        if s == .overlay { endOverlaySession() }
+        shown = .none
+        closeWindows()
+        show(s)
     }
 
     private func closeWindows(duration: TimeInterval = 0.8) {
-        let old = windows
-        NSAnimationContext.runAnimationGroup({ c in c.duration = duration; old.forEach { $0.animator().alphaValue = 0 } },
-                                             completionHandler: { old.forEach { $0.orderOut(nil) } })
+        let old = windows.map { $0.window }
         windows = []
+        windowKind = .none
         controls.detach()
         strips.forEach { $0.orderOut(nil) }
         strips = []
+        guard !old.isEmpty else { return }
+        NSAnimationContext.runAnimationGroup({ c in c.duration = duration; old.forEach { $0.animator().alphaValue = 0 } },
+                                             completionHandler: { old.forEach { $0.orderOut(nil) } })
     }
 
     private func hide() {
-        guard shown != .none else { return }
+        guard shown != .none || !windows.isEmpty else { return }
+        if shown == .overlay || windowKind == .overlay { endOverlaySession() }
         closeWindows(); shown = .none
         removeMonitors()
         syncTint()
     }
 
-    private func show(_ kind: Shown) {
-        guard let core, kind != .none, shown != kind else { return }
-        closeWindows(); removeMonitors()
-        shown = kind
-        let level: NSWindow.Level = kind == .desktop
+    private func level(for kind: Shown) -> NSWindow.Level {
+        kind == .desktop
             ? NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) + 1)
             : .screenSaver
+    }
+
+    private func insets(for screen: NSScreen) -> EdgeInsets {
+        let f = screen.frame, vf = screen.visibleFrame
+        return EdgeInsets(top: f.maxY - vf.maxY, leading: vf.minX - f.minX, bottom: vf.minY - f.minY, trailing: f.maxX - vf.maxX)
+    }
+
+    /// 只清理全屏盖住会话相关(光标/临时键盘监听/关闭按钮), 不动窗口
+    private func endOverlaySession() {
+        cursorTimer?.invalidate(); cursorTimer = nil
+        if cursorHidden { NSCursor.unhide(); cursorHidden = false }
+        overlayUI.hideClose()
+        removeMonitors()
+    }
+
+    /// 在已有窗口上原地切换 桌面层 ↔ 全屏盖住: 不重建 NSHostingView / 封面墙图层, 滚动动画保持连续, 避免切换瞬间卡顿
+    private func retargetWindows(to kind: Shown) {
+        let overlay = kind == .overlay
+        let lvl = level(for: kind)
+        let newKind: SurfaceKind = overlay ? .overlay : .desktop
+        for item in windows {
+            if item.window.level != lvl { item.window.level = lvl }
+            item.window.ignoresMouseEvents = !overlay
+            item.window.onEscape = overlay ? { [weak self] in Task { @MainActor in self?.dismissOverlay() } } : nil
+            // 恢复桌面层时重新挂上控制条位置回调(全屏时不需要)
+            item.surface.onControlsFrame = overlay ? nil : { [weak self] f in self?.controls.update(f) }
+            let newInsets = overlay ? EdgeInsets() : insets(for: item.screen)
+            if item.surface.insets != newInsets { item.surface.insets = newInsets }
+            if item.surface.kind != newKind { item.surface.kind = newKind }
+        }
+    }
+
+    private func show(_ kind: Shown) {
+        guard let core, kind != .none, shown != kind else { return }
+
+        // 桌面层与全屏盖住之间切换时复用现有窗口, 封面墙不重建也不重新开始滚动
+        if !windows.isEmpty, windowKind != .none, windowKind != kind {
+            let toOverlay = kind == .overlay
+            if windowKind == .overlay { endOverlaySession() } else { removeMonitors() }
+            shown = kind
+            windowKind = kind
+            if toOverlay {
+                controls.detach()
+                retargetWindows(to: .overlay)
+                NSLog("AS display retarget overlay windows=\(windows.count)")
+                beginOverlay()
+            } else {
+                controls.detach()
+                syncTint()
+                controls.onFullscreen = { [weak self] in self?.showOverlayNow() }
+                if let s = NSScreen.main ?? NSScreen.screens.first { controls.attach(core: core, screen: s) }
+                retargetWindows(to: .desktop)
+                NSLog("AS display retarget desktop windows=\(windows.count)")
+            }
+            return
+        }
+
+        if shown == .overlay { endOverlaySession() }
+        closeWindows(); removeMonitors()
+        shown = kind
+        windowKind = kind
+        let lvl = level(for: kind)
         for screen in NSScreen.screens {
             let w = SaverWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false, screen: screen)
-            w.level = level
+            w.level = lvl
             w.isOpaque = true
             w.backgroundColor = .black
             w.hasShadow = false
@@ -352,18 +453,13 @@ final class DisplayController: ObservableObject {
             if kind == .overlay {
                 w.onEscape = { [weak self] in Task { @MainActor in self?.dismissOverlay() } }
             }
-            let f = screen.frame, vf = screen.visibleFrame
-            let ins = EdgeInsets(top: f.maxY - vf.maxY, leading: vf.minX - f.minX, bottom: vf.minY - f.minY, trailing: f.maxX - vf.maxX)
-            // 全屏盖住时也在画面里显示进度条/上一首/播放/下一首都可点击; 桌面层用独立控制条面板
-            let root = RootView(model: core.model, music: core.model.music, wall: core.wall,
-                                showControls: kind == .overlay,
-                                style: kind == .desktop ? .desktop : .overlay,
-                                insets: kind == .desktop ? ins : EdgeInsets(),
-                                onControlsFrame: kind == .desktop ? { [weak self] f in self?.controls.update(f) } : nil)
-            let host = NSHostingView(rootView: ZStack(alignment: .topLeading) {
-                root
-                if kind == .overlay { OverlayCloseButton(state: overlayUI) { [weak self] in self?.dismissOverlay() } }
-            })
+            let isOverlay = kind == .overlay
+            let surf = WindowSurface(kind: isOverlay ? .overlay : .desktop,
+                                     insets: isOverlay ? EdgeInsets() : insets(for: screen),
+                                     onControlsFrame: isOverlay ? nil : { [weak self] f in self?.controls.update(f) })
+            let host = NSHostingView(rootView: DisplayRootView(model: core.model, music: core.model.music, wall: core.wall,
+                                                               surface: surf, overlayUI: overlayUI,
+                                                               onClose: { [weak self] in self?.dismissOverlay() }))
             host.frame = CGRect(origin: .zero, size: screen.frame.size)
             w.contentView = host
             w.setFrame(screen.frame, display: true)
@@ -375,14 +471,14 @@ final class DisplayController: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 NSAnimationContext.runAnimationGroup { c in c.duration = dur; w.animator().alphaValue = 1 }
             }
-            windows.append(w)
+            windows.append(DisplayWindow(window: w, surface: surf, screen: screen))
         }
         if kind == .desktop {
             syncTint()
             controls.onFullscreen = { [weak self] in self?.showOverlayNow() }
             if let s = NSScreen.main ?? NSScreen.screens.first { controls.attach(core: core, screen: s) }
         }
-        NSLog("AS display show \(kind) windows=\(windows.count) strips=\(strips.count) level=\(level.rawValue) frames=\(windows.map { $0.frame }) screens=\(NSScreen.screens.map { $0.frame })")
+        NSLog("AS display show \(kind) windows=\(windows.count) strips=\(strips.count) level=\(lvl.rawValue) frames=\(windows.map { $0.window.frame }) screens=\(NSScreen.screens.map { $0.frame })")
         if kind == .overlay { beginOverlay() }
     }
 
@@ -410,10 +506,10 @@ final class DisplayController: ObservableObject {
     /// 把键盘焦点交给全屏窗口(优先鼠标所在屏幕)。刚激活时焦点可能延迟生效, 所以带重试。
     private func ensureOverlayFocus(attempt: Int) {
         guard shown == .overlay else { return }
-        if let key = NSApp.keyWindow, windows.contains(key) { return }
+        if let key = NSApp.keyWindow, windows.contains(where: { $0.window === key }) { return }
         NSApp.activate(ignoringOtherApps: true)
         let mouse = NSEvent.mouseLocation
-        let target = windows.first { $0.frame.contains(mouse) } ?? windows.first
+        let target = windows.first { $0.window.frame.contains(mouse) }?.window ?? windows.first?.window
         target?.makeKeyAndOrderFront(nil)
         if attempt < 4 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
@@ -464,12 +560,15 @@ final class DisplayController: ObservableObject {
     func dismissOverlay() {
         guard shown == .overlay else { return }
         NSLog("AS display dismiss overlay")
-        cursorTimer?.invalidate(); cursorTimer = nil
-        if cursorHidden { NSCursor.unhide(); cursorHidden = false }
         dismissed = true
-        closeWindows(); shown = .none
-        removeMonitors()
+        endOverlaySession()
+        shown = .none
+        // 窗口暂不关闭: 如果退出全屏后仍是桌面层显示, evaluate 会原地复用同一批窗口(封面墙滚动不中断)
         evaluate()
+        if shown == .none, !windows.isEmpty {
+            closeWindows()
+            syncTint()
+        }
     }
 
     private func removeMonitors() {
@@ -477,6 +576,25 @@ final class DisplayController: ObservableObject {
         monitors = []
         escapeTimer?.invalidate()
         escapeTimer = nil
+    }
+}
+
+/// 桌面层 / 全屏盖住窗口的根视图: 通过 WindowSurface 原地切换呈现方式, 保留 RootView(以及封面墙 NSView)的身份
+struct DisplayRootView: View {
+    @ObservedObject var model: Model
+    @ObservedObject var music: MusicBridge
+    @ObservedObject var wall: WallModel
+    @ObservedObject var surface: WindowSurface
+    @ObservedObject var overlayUI: OverlayUIState
+    var onClose: () -> Void
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            RootView(model: model, music: music, wall: wall, surface: surface)
+            if surface.kind == .overlay {
+                OverlayCloseButton(state: overlayUI, action: onClose)
+            }
+        }
     }
 }
 

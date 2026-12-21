@@ -1,5 +1,7 @@
 import SwiftUI
+import AppKit
 import ServiceManagement
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @ObservedObject var display: DisplayController
@@ -7,9 +9,11 @@ struct SettingsView: View {
     @State private var loginItem = SMAppService.mainApp.status == .enabled
     @State private var loginNote = ""
     @AppStorage(LyricsSettings.allowUnofficialKey) private var allowUnofficialLyrics = false
+    @ObservedObject private var platformSettings = PlatformSettings.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
             Text("设置").font(.system(size: 17, weight: .bold))
 
             GroupBox("运行方式") {
@@ -25,7 +29,16 @@ struct SettingsView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
             }
 
-            GroupBox("Music 播放时") {
+            GroupBox("音乐平台") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("支持 Apple Music、QQ音乐、网易云音乐、Spotify。哪个平台开始播放就显示哪个；多个平台同时在播放时优先显示最近开始播放的平台，之后按下面顺序选。拖动调整顺序，越靠上优先级越高。")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    PlatformOrderEditor(settings: platformSettings)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
+            }
+
+            GroupBox("播放时") {
                 Picker("", selection: Binding(get: { display.mode }, set: { display.modeRaw = $0.rawValue; display.modeChanged() })) {
                     ForEach(DisplayMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.radioGroup).labelsHidden().frame(maxWidth: .infinity, alignment: .leading).padding(6)
@@ -61,9 +74,11 @@ struct SettingsView: View {
                 }
                 Button("刷新封面墙") { wall.reload() }
             }
+            }
+            .padding(20)
+            .frame(width: 460, alignment: .leading)
         }
-        .padding(20)
-        .frame(width: 440)
+        .frame(width: 460, height: 640)
     }
 }
 
@@ -85,5 +100,67 @@ struct SettingsButton: View {
         .popover(isPresented: $router.isPresented, arrowEdge: .bottom) { SettingsView(display: display, wall: wall) }
         .padding(16)
         .help("设置")
+    }
+}
+
+private struct PlatformOrderEditor: View {
+    @ObservedObject var settings: PlatformSettings
+    @State private var dragging: MusicPlatform?
+
+    var body: some View {
+        VStack(spacing: 6) {
+            ForEach(Array(settings.order.enumerated()), id: \.element) { index, platform in
+                HStack(spacing: 10) {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Text(platform.displayName).font(.system(size: 13, weight: .medium))
+                    Spacer()
+                    if index == 0 {
+                        Text("默认优先")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    }
+                    Button { settings.shift(platform, by: -1) } label: { Image(systemName: "chevron.up") }
+                        .buttonStyle(.plain).disabled(index == 0).opacity(index == 0 ? 0.25 : 0.7)
+                    Button { settings.shift(platform, by: 1) } label: { Image(systemName: "chevron.down") }
+                        .buttonStyle(.plain)
+                        .disabled(index == settings.order.count - 1)
+                        .opacity(index == settings.order.count - 1 ? 0.25 : 0.7)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(dragging == platform ? 0.12 : 0.06)))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor.opacity(dragging == platform ? 0.6 : 0), lineWidth: 1))
+                .contentShape(Rectangle())
+                .onDrag {
+                    dragging = platform
+                    return NSItemProvider(object: platform.rawValue as NSString)
+                }
+                .onDrop(of: [UTType.text], delegate: PlatformOrderDropDelegate(item: platform, settings: settings, dragging: $dragging))
+            }
+        }
+    }
+}
+
+private struct PlatformOrderDropDelegate: DropDelegate {
+    let item: MusicPlatform
+    let settings: PlatformSettings
+    @Binding var dragging: MusicPlatform?
+
+    func validateDrop(info: DropInfo) -> Bool { dragging != nil }
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+    func performDrop(info: DropInfo) -> Bool {
+        dragging = nil
+        return true
+    }
+    func dropEntered(info: DropInfo) {
+        guard let dragging, dragging != item,
+              let from = settings.order.firstIndex(of: dragging),
+              let to = settings.order.firstIndex(of: item) else { return }
+        withAnimation(.easeInOut(duration: 0.15)) {
+            settings.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
+        }
     }
 }
