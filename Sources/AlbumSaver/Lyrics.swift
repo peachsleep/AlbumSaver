@@ -85,44 +85,167 @@ enum LyricsMatch {
 }
 
 /// LRCLIB 公开歌词接口
-/// 用 /api/get 精确获取(单条、响应小、快); 旧的 /api/search 对热门歌会返回几百 KB 的多条结果,
-/// 经常超过超时时间导致"有些歌没有歌词", 只作为最后兜底。
+/// 之前单连接请求在部分网络下经常卡在 TLS/下载阶段导致超时、整首歌没歌词;
+/// 现在对每个候选查询并发两条独立短连接, 谁先成功用谁, 失败时再补一轮重试。
 struct LRCLIBSource: LyricsSource {
     let name = "LRCLIB"
 
-    private func get(track: String, artist: String, album: String?, duration: Double?) async -> [String: Any]? {
-        guard !track.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        var c = URLComponents(string: "https://lrclib.net/api/get")!
-        var items: [URLQueryItem] = [
-            .init(name: "track_name", value: track),
-            .init(name: "artist_name", value: artist)
-        ]
-        if let album, !album.isEmpty { items.append(.init(name: "album_name", value: album)) }
-        if let duration, duration > 0 { items.append(.init(name: "duration", value: String(Int(duration.rounded())))) }
-        c.queryItems = items
-        guard let url = c.url, let j = await LyricsHTTP.getJSON(url, timeout: 15) as? [String: Any] else { return nil }
-        return j
+    struct Candidate {
+        let track: String
+        let artist: String
+        let album: String?
+        let duration: Double?
+        var key: String {
+            "\(track)|\(artist)|\(album ?? "")|\(duration.map { String(Int($0.rounded())) } ?? "")"
+        }
+        var url: URL? {
+            var c = URLComponents(string: "https://lrclib.net/api/get")!
+            var items: [URLQueryItem] = [
+                .init(name: "track_name", value: track),
+                .init(name: "artist_name", value: artist)
+            ]
+            if let album, !album.isEmpty { items.append(.init(name: "album_name", value: album)) }
+            if let duration, duration > 0 { items.append(.init(name: "duration", value: String(Int(duration.rounded())))) }
+            c.queryItems = items
+            return c.url
+        }
+    }
+
+    private enum FetchResult {
+        case data([String: Any])
+        case notFound
+        case failed
+    }
+    private struct JobOutcome {
+        let key: String
+        let kind: Kind
+        enum Kind {
+            case lyrics([(Double, String, String?)])
+            case definitive   // 服务器明确没有同步歌词 / 404 / 时长不匹配
+            case failed       // 网络超时等, 可以重试
+        }
+    }
+    private enum RaceOutcome {
+        case lyrics([(Double, String, String?)])
+        case done
+        case retry([Candidate])
+    }
+
+    private func candidates(for t: TrackInfo) -> [Candidate] {
+        var out: [Candidate] = []
+        func add(_ track: String, _ artist: String, _ album: String?, _ duration: Double?) {
+            let n = track.trimmingCharacters(in: .whitespacesAndNewlines)
+            let a = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !n.isEmpty, !a.isEmpty else { return }
+            let c = Candidate(track: n, artist: a, album: album, duration: duration)
+            guard !out.contains(where: { $0.key == c.key }) else { return }
+            out.append(c)
+        }
+        add(t.name, t.artist, t.album.isEmpty ? nil : t.album, t.duration)
+        add(t.name, t.artist, nil, nil)
+        add(LyricsMatch.cleanTitle(t.name), LyricsMatch.primaryArtist(t.artist), nil, nil)
+        return out
+    }
+
+    private static func request(_ url: URL, timeout: TimeInterval) async -> FetchResult {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = timeout
+        cfg.timeoutIntervalForResource = timeout
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.urlCache = nil
+        cfg.httpMaximumConnectionsPerHost = 1
+        cfg.waitsForConnectivity = false
+        let session = URLSession(configuration: cfg)
+        defer { session.finishTasksAndInvalidate() }
+        var req = URLRequest(url: url, timeoutInterval: timeout)
+        req.setValue("AlbumSaver/0.1 (personal use)", forHTTPHeaderField: "User-Agent")
+        do {
+            let (d, resp) = try await session.data(for: req)
+            let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 404 || status == 400 { return .notFound }
+            guard (200...299).contains(status),
+                  let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return .failed }
+            return .data(j)
+        } catch {
+            return .failed
+        }
+    }
+
+    private static func parse(_ j: [String: Any], track t: TrackInfo) -> [(Double, String, String?)]? {
+        guard let lrc = j["syncedLyrics"] as? String, !lrc.isEmpty else { return nil }
+        if t.duration > 10, let d = j["duration"] as? Double, d > 0, abs(d - t.duration) > 8 {
+            return nil
+        }
+        let parsed = LRC.parse(lrc)
+        guard !parsed.isEmpty else { return nil }
+        return parsed.map { ($0.0, $0.1, nil) }
+    }
+
+    private func race(_ candidates: [Candidate], track t: TrackInfo) async -> RaceOutcome {
+        // 每个候选 2 条独立连接; 候选通常为 2 个(精确 + 通用), 即最多 4 个很小的请求
+        var keys = Set<String>()
+        var failedKeys = Set<String>()
+        var definitiveKeys = Set<String>()
+        var found: [(Double, String, String?)]?
+        let timeout: TimeInterval = 5.0
+        await withTaskGroup(of: JobOutcome.self) { group in
+            for c in candidates {
+                guard let url = c.url else { continue }
+                for _ in 0..<2 {
+                    group.addTask {
+                        switch await Self.request(url, timeout: timeout) {
+                        case .notFound:
+                            return JobOutcome(key: c.key, kind: .definitive)
+                        case .failed:
+                            return JobOutcome(key: c.key, kind: .failed)
+                        case .data(let j):
+                            if let lyrics = Self.parse(j, track: t) {
+                                return JobOutcome(key: c.key, kind: .lyrics(lyrics))
+                            }
+                            return JobOutcome(key: c.key, kind: .definitive)
+                        }
+                    }
+                }
+            }
+            for await o in group {
+                switch o.kind {
+                case .lyrics(let l):
+                    if found == nil {
+                        found = l
+                        group.cancelAll()
+                    }
+                case .definitive:
+                    definitiveKeys.insert(o.key)
+                case .failed:
+                    failedKeys.insert(o.key)
+                }
+                if found != nil { break }
+            }
+            if found != nil { group.cancelAll() }
+        }
+        if let found { return .lyrics(found) }
+        keys = failedKeys.subtracting(definitiveKeys)
+        let remaining = candidates.filter { keys.contains($0.key) }
+        return remaining.isEmpty ? .done : .retry(remaining)
     }
 
     func fetch(_ t: TrackInfo) async -> [(Double, String, String?)] {
-        let cleanName = LyricsMatch.cleanTitle(t.name)
-        let primary = LyricsMatch.primaryArtist(t.artist)
-        let attempts: [(String, String, String?, Double?)] = [
-            (t.name, t.artist, t.album, t.duration),
-            (t.name, t.artist, nil, t.duration),
-            (cleanName, primary, nil, t.duration),
-            (cleanName, primary, nil, nil)
-        ]
-        var seen = Set<String>()
-        for a in attempts {
-            if Task.isCancelled { break }
-            let key = "\(a.0)|\(a.1)|\(a.2 ?? "")|\(a.3.map { String(Int($0.rounded())) } ?? "")"
-            if !seen.insert(key).inserted { continue }
-            guard let j = await get(track: a.0, artist: a.1, album: a.2, duration: a.3) else { continue }
-            guard let lrc = j["syncedLyrics"] as? String, !lrc.isEmpty else { continue }
-            let parsed = LRC.parse(lrc)
-            if !parsed.isEmpty { return parsed.map { ($0.0, $0.1, nil) } }
+        var cands = candidates(for: t)
+        for round in 0..<3 {
+            if Task.isCancelled || cands.isEmpty { return [] }
+            if round > 0 {
+                // 上一轮可能是网络抖动; 稍等后换新连接重试
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                if Task.isCancelled { return [] }
+            }
+            switch await race(cands, track: t) {
+            case .lyrics(let l):
+                return l
+            case .done:
+                return []
+            case .retry(let remaining):
+                cands = remaining
+            }
         }
         return []
     }

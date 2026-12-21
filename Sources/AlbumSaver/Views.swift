@@ -6,6 +6,8 @@ final class Model: ObservableObject {
     let music = MusicBridge()
     let lyricsService = LyricsService()
     @Published var lyrics: [LyricLine] = []
+    /// 找不到歌词 / 4 秒内没拿到歌词时把封面等整体平滑移到画面中心
+    @Published var centerStage = false
     @Published var colors: [Color] = Model.loadColors()
     static func loadColors() -> [Color] {
         guard let a = UserDefaults.standard.array(forKey: "lastColors") as? [[Double]], a.count == 9 else { return Palette.fallback }
@@ -23,6 +25,7 @@ final class Model: ObservableObject {
     private var hasShownFirst = false
     private var lyricsKey = ""
     private var lyricsTask: Task<Void, Never>?
+    private var lyricsTimeoutTask: Task<Void, Never>?
     private var colorKey = ""
     private var tick: Timer?
 
@@ -46,9 +49,26 @@ final class Model: ObservableObject {
             lyricsKey = t.key
             lyrics = []; currentIndex = 0
             lyricsTask?.cancel()
+            lyricsTimeoutTask?.cancel()
+            let key = t.key
+            // 4 秒仍没有歌词就先按"无歌词"排版, 把封面整体移到中心; 之后歌词若晚到再平滑移回
+            lyricsTimeoutTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                guard !Task.isCancelled, let self, self.lyricsKey == key, self.lyrics.isEmpty, !self.centerStage else { return }
+                withAnimation(.easeInOut(duration: 0.8)) { self.centerStage = true }
+            }
             lyricsTask = Task { let l = await lyricsService.lyrics(for: t)
                 guard !Task.isCancelled, self.lyricsKey == t.key else { return }
-                withAnimation { self.lyrics = l } }
+                self.lyricsTimeoutTask?.cancel()
+                if l.isEmpty {
+                    if !self.centerStage { withAnimation(.easeInOut(duration: 0.8)) { self.centerStage = true } }
+                } else {
+                    withAnimation(.easeInOut(duration: 0.8)) {
+                        self.lyrics = l
+                        if self.centerStage { self.centerStage = false }
+                    }
+                }
+            }
         }
         let pos = music.position + 0.15
         var idx = 0
@@ -248,6 +268,10 @@ struct NowPlayingView: View {
                                      startPoint: .top, endPoint: .bottom))
         }
         .frame(width: width, height: height, alignment: .center)
+        // 无歌词时把整组内容(封面/歌名/控制)右移 290 设计点 = 整组居中到画面中心
+        // (HStack 宽 520 + 80 + 500, 左栏中心距整组中心 290)
+        .offset(x: m.centerStage ? 290 : 0)
+        .animation(.easeInOut(duration: 0.8), value: m.centerStage)
     }
 }
 

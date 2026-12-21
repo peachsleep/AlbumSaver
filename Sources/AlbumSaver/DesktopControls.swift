@@ -92,8 +92,20 @@ final class DesktopControls {
         }
         let p = panel ?? makePanel(core: core)
         let r = NSRect(x: screen.frame.minX + f.minX, y: screen.frame.maxY - f.maxY, width: f.width, height: f.height)
+        let movedFar = lastFrame.map { abs($0.midX - r.midX) > 40 } ?? false
         lastFrame = r
-        if p.frame != r { p.setFrame(r, display: true) }
+        if p.frame != r {
+            if shown, movedFar, p.alphaValue > 0.01 {
+                // 歌词出现/消失时整个画面在做 0.8s 平移, 桌面控制条面板跟着平滑移动
+                NSAnimationContext.runAnimationGroup { c in
+                    c.duration = 0.8
+                    c.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    p.animator().setFrame(r, display: true)
+                }
+            } else {
+                p.setFrame(r, display: true)
+            }
+        }
         state.scale = f.width / Self.designSize.width
         if !shown {
             shown = true
