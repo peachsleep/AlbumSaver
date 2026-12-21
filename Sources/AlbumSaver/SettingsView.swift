@@ -37,7 +37,7 @@ struct SettingsView: View {
 
             GroupBox("音乐平台") {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("支持 Apple Music、QQ音乐、网易云音乐、Spotify。哪个平台开始播放就显示哪个；多个平台同时在播放时优先显示最近开始播放的平台，之后按下面顺序选。拖动调整顺序，越靠上优先级越高。")
+                    Text("支持 Apple Music、QQ音乐、网易云音乐。哪个平台开始播放就显示哪个；多个平台同时在播放时优先显示最近开始播放的平台，之后按下面顺序选。拖动调整顺序，越靠上优先级越高。")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     PlatformOrderEditor(settings: platformSettings)
@@ -73,6 +73,7 @@ struct SettingsView: View {
                             ProgressView().controlSize(.small)
                             Text("正在刷新专辑墙，可能需要 1–3 分钟，请耐心等待…")
                                 .font(.caption).foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
                         }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
@@ -145,7 +146,7 @@ struct SettingsView: View {
             Button("刷新封面墙") { wall.reload() }
             Button("暂不刷新", role: .cancel) {}
         } message: {
-            Text("调整后的来源顺序会影响当前正在显示的专辑墙，是否立即按新顺序刷新？刷新可能需要等待 1–3 分钟，期间会显示“正在刷新专辑墙”。")
+            Text("调整后的来源顺序会影响当前正在显示的专辑墙，是否立即按新顺序刷新？刷新可能需要等待 1–3 分钟，期间设置页的“专辑墙”一栏会持续显示正在刷新。")
         }
         .onChange(of: wallSettings.platformOrder) { _, newOrder in
             // 拖动过程中会连续改顺序，停下来后再判断一次；只在实际影响当前专辑墙时提示

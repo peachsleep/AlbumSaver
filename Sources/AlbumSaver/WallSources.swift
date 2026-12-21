@@ -95,7 +95,6 @@ final class WallSettings: ObservableObject {
             case .appleMusic: order += [.appleRecent, .appleLibrary]
             case .qqMusic: order.append(.qqMusic)
             case .netease: order.append(.neteaseMusic)
-            case .spotify: break
             }
         }
         order.append(.charts)
@@ -125,7 +124,6 @@ final class WallSettings: ObservableObject {
         case .appleMusic: return [.appleRecent, .appleLibrary]
         case .qqMusic: return [.qqMusic]
         case .netease: return [.neteaseMusic]
-        case .spotify: return []
         }
     }
 

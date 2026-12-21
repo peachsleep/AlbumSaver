@@ -141,7 +141,7 @@ final class MusicBridge: ObservableObject {
         }
         var scriptableRunning = false
 
-        for platform in [MusicPlatform.appleMusic, .spotify] {
+        for platform in [MusicPlatform.appleMusic] {
             if runningBundles.contains(platform.bundleID) {
                 scriptableRunning = true
                 group.enter()
@@ -410,19 +410,6 @@ final class MusicBridge: ObservableObject {
                 }
                 Task { @MainActor in completion(image) }
             }
-        case .spotify:
-            if let data = snapshot.artworkData, let img = NSImage(data: data) {
-                completion(img)
-                return
-            }
-            guard let url = snapshot.artworkURL else { completion(nil); return }
-            Task {
-                var req = URLRequest(url: url, timeoutInterval: 10)
-                req.setValue("AlbumSaver/0.1 (personal use)", forHTTPHeaderField: "User-Agent")
-                let data = (try? await URLSession.shared.data(for: req))?.0
-                let img = data.flatMap { NSImage(data: $0) }
-                completion(img)
-            }
         case .qqMusic:
             let bundle = platform.bundleID
             mediaQueue.async {
@@ -472,7 +459,7 @@ final class MusicBridge: ObservableObject {
     }
 
     private func sendScript(_ p: MusicPlatform, _ command: String) {
-        let target = p == .appleMusic ? "application \"Music\"" : "application \"Spotify\""
+        let target = "application \"Music\""
         let src = "if \(target) is running then tell \(target) to \(command)"
         runner.run(src) { [weak self] _ in
             Task { @MainActor in self?.pollLater(0.2) }
@@ -489,7 +476,7 @@ final class MusicBridge: ObservableObject {
             sendNetease(cmd)
         case .qqMusic:
             controlQQMusic(cmd)
-        case .appleMusic, .spotify:
+        case .appleMusic:
             break
         }
     }
@@ -686,7 +673,7 @@ final class MusicBridge: ObservableObject {
                 togglePlay()
                 return
             }
-            let target = p == .appleMusic ? "application \"Music\"" : "application \"Spotify\""
+            let target = "application \"Music\""
             let body: String
             switch action {
             case .previous: body = "try\n    previous track\n  end try\n  play"

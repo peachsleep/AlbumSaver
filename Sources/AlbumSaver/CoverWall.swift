@@ -108,6 +108,15 @@ final class WallModel: ObservableObject {
         NSLog("AS wall load begin gen=\(gen) full=\(fullRefresh) order=\(order.map(\.rawValue)) boosted=\(boosted.map(\.rawValue))")
         loadTask = Task { [weak self] in
             guard let self else { return }
+            // 只有最新一次加载任务才能结束 loading/refreshing;
+            // 且必须等完整刷新(lib.load)真正返回后才清 refreshing, 设置页的加载符号才能一直显示到刷新完成
+            defer {
+                if self.loadGeneration == gen {
+                    self.loading = false
+                    self.refreshing = false
+                    self.loadTask = nil
+                }
+            }
             if fullRefresh {
                 // 先按新顺序显示已缓存封面(即时反馈), 再完整拉取并更新
                 let quick = await self.lib.loadQuick(limit: 96, order: order)
@@ -118,9 +127,6 @@ final class WallModel: ObservableObject {
                 self.covers = cs
                 self.sourceCounts = Dictionary(grouping: cs, by: \.source).mapValues(\.count)
                 NSLog("AS wall refreshed \(cs.count) covers; by source: \(self.summary(cs))")
-                self.loading = false
-                self.refreshing = false
-                self.loadTask = nil
                 return
             }
             // 首次展示: 先看磁盘里已有的缩略图
@@ -130,7 +136,6 @@ final class WallModel: ObservableObject {
                 // 封面墙一旦显示出来就不再自动替换: 后台把剩余封面写入磁盘缓存并统计来源, 不回写当前显示
                 self.covers = quick
                 self.loading = false
-                self.loadTask = nil
                 self.warmTask?.cancel()
                 self.warmTask = Task { [weak self] in
                     guard let self else { return }
@@ -148,9 +153,6 @@ final class WallModel: ObservableObject {
             self.covers = cs
             self.sourceCounts = Dictionary(grouping: cs, by: \.source).mapValues(\.count)
             NSLog("AS wall loaded \(cs.count) covers; by source: \(self.summary(cs))")
-            self.loading = false
-            self.refreshing = false
-            self.loadTask = nil
         }
     }
 
@@ -162,6 +164,7 @@ final class WallModel: ObservableObject {
         loadTask = nil
         warmTask = nil
         loading = false
+        refreshing = false
     }
 
     func importImages(_ urls: [URL]) {
@@ -206,21 +209,6 @@ struct CoverWallView: View {
             }
         }
         .overlay { if style == .desktop { DesktopScrim(insets: insets) } }
-        .overlay(alignment: .bottom) {
-            if wall.refreshing {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small).tint(.white)
-                    Text("正在刷新专辑墙，可能需要 1–3 分钟，请耐心等待…")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.92))
-                }
-                .padding(.horizontal, 14).padding(.vertical, 8)
-                .background(Capsule().fill(Color.black.opacity(0.62)))
-                .padding(.bottom, style == .desktop ? 34 : 24)
-                .transition(.opacity)
-            }
-        }
-        .animation(.easeInOut(duration: 0.25), value: wall.refreshing)
         .ignoresSafeArea()
         // 真正显示封面墙时才加载封面(启动时不再预加载, 播放时也不占这份内存)
         .onAppear { wall.loadIfNeeded() }

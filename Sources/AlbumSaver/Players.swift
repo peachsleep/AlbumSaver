@@ -9,7 +9,7 @@ struct TrackInfo: Equatable, Sendable {
 }
 
 enum MusicPlatform: String, CaseIterable, Identifiable, Sendable {
-    case appleMusic, qqMusic, netease, spotify
+    case appleMusic, qqMusic, netease
 
     var id: String { rawValue }
 
@@ -18,7 +18,6 @@ enum MusicPlatform: String, CaseIterable, Identifiable, Sendable {
         case .appleMusic: return "Apple Music"
         case .qqMusic: return "QQ音乐"
         case .netease: return "网易云音乐"
-        case .spotify: return "Spotify"
         }
     }
 
@@ -27,11 +26,10 @@ enum MusicPlatform: String, CaseIterable, Identifiable, Sendable {
         case .appleMusic: return "com.apple.Music"
         case .qqMusic: return "com.tencent.QQMusicMac"
         case .netease: return "com.netease.163music"
-        case .spotify: return "com.spotify.client"
         }
     }
 
-    var isScriptable: Bool { self == .appleMusic || self == .spotify }
+    var isScriptable: Bool { self == .appleMusic }
 }
 
 /// 平台优先级顺序: 越靠前优先级越高。保存到 UserDefaults, 设置页可拖动排序。
@@ -48,6 +46,8 @@ final class PlatformSettings: ObservableObject {
         var list = saved.compactMap { MusicPlatform(rawValue: $0) }
         for p in MusicPlatform.allCases where !list.contains(p) { list.append(p) }
         order = list
+        // 清理旧版本保存的已移除平台
+        if saved != list.map(\.rawValue) { save() }
     }
 
     private func save() {
@@ -78,7 +78,6 @@ struct PlatformSnapshot {
     var position: Double = 0
     var capturedAt: Date = Date()
     var artworkData: Data?
-    var artworkURL: URL?
     var volume: Double?
     var uniqueID: String?
 
@@ -143,29 +142,8 @@ enum PlayerScripts {
     end tell
     """
 
-    static let spotifyInfo = """
-    if application "Spotify" is not running then return {"off"}
-    set sysVol to output volume of (get volume settings)
-    tell application "Spotify"
-      set pstate to player state as text
-      if pstate is "stopped" then return {"stopped", "", "", "", 0, 0, sysVol, ""}
-      try
-        set t to current track
-        set d to duration of t
-        if d > 10000 then set d to d / 1000
-        set artURL to ""
-        try
-          set artURL to artwork url of t
-        end try
-        return {pstate, name of t, artist of t, album of t, d, player position, sysVol, artURL}
-      on error
-        return {"stopped", "", "", "", 0, 0, sysVol, ""}
-      end try
-    end tell
-    """
-
     static func infoScript(for platform: MusicPlatform) -> String {
-        platform == .appleMusic ? appleMusicInfo : spotifyInfo
+        appleMusicInfo
     }
 
     private static func number(_ d: NSAppleEventDescriptor?) -> Double {
@@ -197,10 +175,6 @@ enum PlayerScripts {
             snap.position = position
         } else {
             snap.playing = false
-        }
-        if platform == .spotify, d.numberOfItems >= 8,
-           let s = d.atIndex(8)?.stringValue, !s.isEmpty, let url = URL(string: s) {
-            snap.artworkURL = url
         }
         return snap
     }
