@@ -18,21 +18,54 @@ final class ControlState: ObservableObject {
 final class DesktopControls {
     static let designSize = CGSize(width: 520, height: 118)
     private var panel: ControlPanel?
+    private weak var core: Core?
     private weak var screen: NSScreen?
     private var timer: Timer?
     private var enterTime: Date?
     private var active = false
+    private var shown = false
     private let state = ControlState()
     private let restAlpha: CGFloat = 0.38
     private var lastFrame: CGRect?
     var onFullscreen: () -> Void = {}
     /// 当前(或最后一次)控制条在屏幕里的位置与所在屏幕(用于关闭/暂停 Music 后把进度条滑到左上角)
-    var currentFrame: CGRect? { (panel?.isVisible == true ? panel?.frame : nil) ?? lastFrame }
+    var currentFrame: CGRect? { (shown ? panel?.frame : nil) ?? lastFrame }
     var currentScreen: NSScreen? { screen }
 
     func attach(core: Core, screen: NSScreen) {
-        detach()
+        teardown()
+        self.core = core
         self.screen = screen
+    }
+
+    func detach() {
+        teardown()
+        core = nil
+    }
+
+    /// 移除当前面板: 已显示时平滑淡出再 orderOut, 避免切换画面时控制条瞬间消失
+    private func teardown() {
+        timer?.invalidate(); timer = nil
+        active = false; shown = false; enterTime = nil
+        state.interacting = false
+        guard let p = panel else { return }
+        panel = nil
+        p.ignoresMouseEvents = true
+        fadeOut(p)
+    }
+
+    private func fadeOut(_ p: NSPanel, duration: TimeInterval = 0.32) {
+        guard p.isVisible, duration > 0 else { p.orderOut(nil); return }
+        NSAnimationContext.runAnimationGroup({ c in
+            c.duration = duration
+            c.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            p.animator().alphaValue = 0
+        }, completionHandler: {
+            p.orderOut(nil)
+        })
+    }
+
+    private func makePanel(core: Core) -> ControlPanel {
         let p = ControlPanel(contentRect: NSRect(origin: .zero, size: Self.designSize),
                              styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 5)
@@ -47,37 +80,59 @@ final class DesktopControls {
         host.frame = CGRect(origin: .zero, size: Self.designSize)
         p.contentView = host
         panel = p
+        return p
+    }
+
+    /// 由画面报告歌名右侧占位区在屏幕里的位置(左上角原点); nil 表示当前不显示歌名(封面墙)
+    func update(_ f: CGRect?) {
+        guard let core, let screen else { return }
+        guard let f, f.width > 10 else {
+            hideAnimated()
+            return
+        }
+        let p = panel ?? makePanel(core: core)
+        let r = NSRect(x: screen.frame.minX + f.minX, y: screen.frame.maxY - f.maxY, width: f.width, height: f.height)
+        lastFrame = r
+        if p.frame != r { p.setFrame(r, display: true) }
+        state.scale = f.width / Self.designSize.width
+        if !shown {
+            shown = true
+            active = false; enterTime = nil
+            p.alphaValue = 0
+            p.orderFrontRegardless()
+            state.lastInside = Date()
+            startTimer()
+            NSAnimationContext.runAnimationGroup { c in c.duration = 1.2; p.animator().alphaValue = restAlpha }
+        }
+    }
+
+    /// 暂停/切到封面墙时控制条随画面平滑淡出; 保留 lastFrame 供迷你条从原位置滑出
+    private func hideAnimated() {
+        guard shown || panel != nil else { return }
+        timer?.invalidate(); timer = nil
+        active = false; shown = false; enterTime = nil
+        state.interacting = false
+        guard let p = panel else { return }
+        panel = nil
+        p.ignoresMouseEvents = true
+        fadeOut(p)
+    }
+
+    private func startTimer() {
+        timer?.invalidate()
         // 用轻量定时器查询鼠标位置(20Hz), 不再监听 mouseMoved 事件(鼠标移动时每秒上百个回调)
         timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
     }
 
-    func detach() {
-        timer?.invalidate(); timer = nil
-        panel?.orderOut(nil); panel = nil
-        active = false; enterTime = nil
-    }
-
-    /// 由画面报告歌名右侧占位区在屏幕里的位置(左上角原点); nil 表示当前不显示歌名(封面墙)
-    func update(_ f: CGRect?) {
-        guard let p = panel, let screen else { return }
-        guard let f, f.width > 10 else { p.orderOut(nil); active = false; return }
-        let r = NSRect(x: screen.frame.minX + f.minX, y: screen.frame.maxY - f.maxY, width: f.width, height: f.height)
-        lastFrame = r
-        if p.frame != r { p.setFrame(r, display: true) }
-        state.scale = f.width / Self.designSize.width
-        if !p.isVisible { p.alphaValue = 0; p.orderFrontRegardless()
-            NSAnimationContext.runAnimationGroup { c in c.duration = 1.2; p.animator().alphaValue = active ? 1 : restAlpha } }
-    }
-
     private func inside(_ margin: CGFloat) -> Bool {
-        guard let p = panel, p.isVisible else { return false }
+        guard let p = panel, shown, p.isVisible else { return false }
         return p.frame.insetBy(dx: -margin, dy: -margin).contains(NSEvent.mouseLocation)
     }
 
     private func tick() {
-        guard let p = panel, p.isVisible else { return }
+        guard let p = panel, shown, p.isVisible else { return }
         if !active {
             if inside(4) {
                 if enterTime == nil { enterTime = Date() }

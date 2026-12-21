@@ -354,7 +354,9 @@ final class DisplayController: ObservableObject {
             }
             let f = screen.frame, vf = screen.visibleFrame
             let ins = EdgeInsets(top: f.maxY - vf.maxY, leading: vf.minX - f.minX, bottom: vf.minY - f.minY, trailing: f.maxX - vf.maxX)
-            let root = RootView(model: core.model, music: core.model.music, wall: core.wall, showControls: false,
+            // 全屏盖住时也在画面里显示进度条/上一首/播放/下一首都可点击; 桌面层用独立控制条面板
+            let root = RootView(model: core.model, music: core.model.music, wall: core.wall,
+                                showControls: kind == .overlay,
                                 style: kind == .desktop ? .desktop : .overlay,
                                 insets: kind == .desktop ? ins : EdgeInsets(),
                                 onControlsFrame: kind == .desktop ? { [weak self] f in self?.controls.update(f) } : nil)

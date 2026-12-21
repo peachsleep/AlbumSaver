@@ -10,7 +10,8 @@ struct RootView: View {
     var insets = EdgeInsets()
     var onControlsFrame: ((CGRect?) -> Void)? = nil
     var body: some View {
-        let showNow = music.playing && music.track != nil
+        // 全屏盖住时即使暂停也保留正在播放画面(带进度条/播放控制), 方便直接在全屏里恢复播放
+        let showNow = music.musicRunning && music.track != nil && (music.playing || style == .overlay)
         ZStack {
             if showNow {
                 NowPlayingView(m: model, music: music, showControls: showControls, style: style, insets: insets, onControlsFrame: onControlsFrame).transition(.opacity)
