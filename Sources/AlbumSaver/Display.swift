@@ -97,6 +97,7 @@ final class DisplayController: ObservableObject {
     private var idleTimer: Timer?
     private let tint = MenuBarTint()
     private let controls = DesktopControls()
+    private let mini = MiniPlayerController()
     let overlayUI = OverlayUIState()
     private var cursorHidden = false
     private var cursorTimer: Timer?
@@ -153,6 +154,7 @@ final class DisplayController: ObservableObject {
         shutdownCompletions = [completion]
         let hasWindows = !windows.isEmpty
         controls.detach()
+        mini.detach()
         core?.wall.cancelLoading()
         removeMonitors()
         cursorTimer?.invalidate(); cursorTimer = nil
@@ -223,12 +225,68 @@ final class DisplayController: ObservableObject {
             return   // 全屏盖住期间只由用户操作退出
         }
         switch mode {
-        case .off: hide()
-        case .desktop: running ? show(.desktop) : hide()
+        case .off:
+            mini.hide()
+            hide()
+        case .desktop:
+            if playing {
+                mini.hide()
+                show(.desktop)
+            } else if running {
+                // 暂停期间保留桌面封面墙, 同时把进度条收成左上角迷你条
+                let from = controls.currentFrame
+                let miniScreen = controls.currentScreen
+                show(.desktop)
+                if m.track != nil {
+                    showMini(music: m, from: from, screen: miniScreen)
+                } else {
+                    mini.hide()
+                }
+            } else {
+                // 关闭 Music 后: 还原壁纸, 把进度条滑到左上角迷你条
+                let from = controls.currentFrame
+                let miniScreen = controls.currentScreen
+                if shown == .desktop { hide() }
+                showMini(music: m, from: from, screen: miniScreen)
+            }
         case .overlay:
             if !playing { dismissed = false }
-            if playing && !wasPlaying && !dismissed { show(.overlay) }
-            else if shown == .desktop { hide() }
+            if playing && !wasPlaying && !dismissed {
+                mini.hide()
+                show(.overlay)
+            } else if shown == .desktop {
+                hide()
+            }
+            if !playing && m.track != nil {
+                showMini(music: m, from: nil, screen: controls.currentScreen)
+            } else if playing && shown != .overlay && dismissed {
+                mini.hide()
+            } else if !playing {
+                mini.hide()
+            }
+        }
+    }
+
+    /// 只在有曲目信息时显示左上角迷你条; 没有曲目则不出现
+    private func showMini(music: MusicBridge, from: CGRect?, screen: NSScreen?) {
+        guard music.track != nil else { mini.hide(); return }
+        mini.show(music: music, from: from, screen: screen) { [weak self] action in
+            self?.handleMiniAction(action)
+        }
+    }
+
+    private func handleMiniAction(_ action: MiniPlaybackAction) {
+        guard let core else { return }
+        dismissed = false
+        let m = core.model.music
+        m.performFromMini(action)
+        // 如果 Music 没能在几秒内播放起来, 把迷你条重新显示出来, 避免无从操作
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            guard let self, let core = self.core, !self.shuttingDown else { return }
+            let m = core.model.music
+            if !m.playing, self.shown != .overlay, self.mode != .off, m.track != nil {
+                self.showMini(music: m, from: nil, screen: self.controls.currentScreen)
+            }
         }
     }
 

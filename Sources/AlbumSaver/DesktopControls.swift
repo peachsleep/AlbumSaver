@@ -26,7 +26,11 @@ final class DesktopControls {
     private var active = false
     private let state = ControlState()
     private let restAlpha: CGFloat = 0.38
+    private var lastFrame: CGRect?
     var onFullscreen: () -> Void = {}
+    /// 当前(或最后一次)控制条在屏幕里的位置与所在屏幕(用于关闭/暂停 Music 后把进度条滑到左上角)
+    var currentFrame: CGRect? { (panel?.isVisible == true ? panel?.frame : nil) ?? lastFrame }
+    var currentScreen: NSScreen? { screen }
 
     func attach(core: Core, screen: NSScreen) {
         detach()
@@ -67,6 +71,7 @@ final class DesktopControls {
         guard let p = panel, let screen else { return }
         guard let f, f.width > 10 else { p.orderOut(nil); active = false; return }
         let r = NSRect(x: screen.frame.minX + f.minX, y: screen.frame.maxY - f.maxY, width: f.width, height: f.height)
+        lastFrame = r
         if p.frame != r { p.setFrame(r, display: true) }
         state.scale = f.width / Self.designSize.width
         if !p.isVisible { p.alphaValue = 0; p.orderFrontRegardless()

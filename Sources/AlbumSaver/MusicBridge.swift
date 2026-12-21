@@ -106,6 +106,31 @@ final class MusicBridge: ObservableObject {
         runner.run("set volume output volume \(Int(v))") { _ in }
     }
 
+    /// 从桌面迷你窗操作: Music 没运行时先启动它再执行; 上一首/下一首会确保开始播放, 之后恢复轮询
+    func performFromMini(_ action: MiniPlaybackAction) {
+        if action == .playPause, musicRunning {
+            togglePlay()
+            return
+        }
+        let src: String
+        switch action {
+        case .previous:
+            src = "tell application \"Music\"\n  try\n    previous track\n  end try\n  play\nend tell"
+        case .next:
+            src = "tell application \"Music\"\n  try\n    next track\n  end try\n  play\nend tell"
+        case .playPause:
+            src = "tell application \"Music\"\n  play\nend tell"
+        }
+        runner.run(src) { [weak self] _ in
+            Task { @MainActor in
+                self?.poll()
+                // Music 刚启动时状态可能还没稳定, 稍后再读一次
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                self?.poll()
+            }
+        }
+    }
+
     func poll() {
         guard !pollInFlight else { return }
         pollInFlight = true
