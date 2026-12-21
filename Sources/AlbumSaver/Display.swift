@@ -25,6 +25,9 @@ final class SaverWindow: NSWindow {
 @MainActor
 final class SettingsRouter: ObservableObject {
     @Published var isPresented = false
+    /// 引导模式下用来让设置页滚动到指定板块 / 高亮当前板块
+    @Published var scrollTarget: String?
+    @Published var highlight: String?
 }
 
 enum SurfaceKind { case window, desktop, overlay }
@@ -61,8 +64,11 @@ final class Core {
     let display = DisplayController()
     let settings = SettingsRouter()
     let onboarding = OnboardingRouter()
+    let tour = GuidedTourController()
     private var started = false
     private var mainWindow: NSWindow?
+
+    var mainWindowFrame: NSRect? { mainWindow?.frame }
     func showMainWindow() {
         if mainWindow == nil {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 700),
@@ -97,6 +103,7 @@ final class Core {
 
     /// 菜单栏“使用引导…”入口: 打开主窗口并重新显示引导
     func showOnboarding() {
+        if tour.isActive { tour.finish() }
         showMainWindow()
         DispatchQueue.main.async { self.onboarding.isPresented = true }
     }
@@ -110,6 +117,12 @@ final class Core {
         // 首次启动: 自动打开主窗口并显示使用引导
         if onboarding.presentIfFirstLaunch() {
             showMainWindow()
+        } else if !UserDefaults.standard.bool(forKey: GuidedTourController.doneKey) {
+            // 老用户升级后还没看过新版设置引导: 启动时自动展示一次
+            showMainWindow()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+                self?.tour.start()
+            }
         }
     }
 }

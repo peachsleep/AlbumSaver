@@ -21,6 +21,10 @@ final class OnboardingRouter: ObservableObject {
     func complete() {
         UserDefaults.standard.set(true, forKey: Self.doneKey)
         isPresented = false
+        // 欢迎页看完后，等弹窗收起再进入"一步步认识设置"的引导
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            Core.shared.tour.start()
+        }
     }
 }
 

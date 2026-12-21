@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     @ObservedObject var display: DisplayController
     @ObservedObject var wall: WallModel
+    @ObservedObject var router: SettingsRouter
     @State private var loginItem = SMAppService.mainApp.status == .enabled
     @State private var loginNote = ""
     @AppStorage(LyricsSettings.allowUnofficialKey) private var allowUnofficialLyrics = false
@@ -18,6 +19,7 @@ struct SettingsView: View {
     @State private var accessibilityTrusted = QQMusicMenuControl.isTrusted
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
             Text("设置").font(.system(size: 17, weight: .bold))
@@ -33,7 +35,7 @@ struct SettingsView: View {
                     if !loginNote.isEmpty { Text(loginNote).font(.caption).foregroundStyle(.orange) }
                     Toggle("启动时打开这个主窗口(关掉则静默后台运行)", isOn: display.$openMainOnLaunch)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
-            }
+            }.tourSection(router, "run")
 
             GroupBox("音乐平台") {
                 VStack(alignment: .leading, spacing: 6) {
@@ -57,7 +59,7 @@ struct SettingsView: View {
                         }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
-            }
+            }.tourSection(router, "platform")
 
             GroupBox("专辑墙") {
                 VStack(alignment: .leading, spacing: 6) {
@@ -77,8 +79,9 @@ struct SettingsView: View {
                         }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
-            }
+            }.tourSection(router, "wall")
 
+            VStack(alignment: .leading, spacing: 14) {
             GroupBox("播放时") {
                 Picker("", selection: Binding(get: { display.mode }, set: { display.modeRaw = $0.rawValue; display.modeChanged() })) {
                     ForEach(DisplayMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -104,6 +107,7 @@ struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
             }
+            }.tourSection(router, "playmode")
 
             GroupBox("屏保与菜单栏") {
                 VStack(alignment: .leading, spacing: 8) {
@@ -117,13 +121,16 @@ struct SettingsView: View {
             }
 
             GroupBox("歌词") {
-                VStack(alignment: .leading, spacing: 6) {
-                    Toggle("允许使用非官方歌词源（网易云）", isOn: $allowUnofficialLyrics)
-                    Text("默认关闭，仅使用 LRCLIB 公开接口。开启后会把歌名和歌手名发送到 music.163.com（不发送账号信息），用于补充部分中日韩歌曲歌词；该接口非官方，可能随时失效。")
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("部分歌词可能无法很快地显示，这是因为歌词需要联网获取，有些歌曲需要多等一会儿，或者暂时找不到对应的歌词。\n\n打开下面这个开关，能够让更多歌曲更快地获得歌词；不打开也不影响使用，只是部分歌曲可能会有歌词不显示的情况。")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    Toggle("允许使用非官方歌词源（网易云）", isOn: $allowUnofficialLyrics)
+                    Text("开启后会向 music.163.com 查询歌名和歌手名，不会发送账号信息。")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
-            }
+            }.tourSection(router, "lyrics")
 
             HStack {
                 Button("立即全屏") { display.showOverlayNow() }
@@ -131,10 +138,23 @@ struct SettingsView: View {
                 Button("刷新封面墙") {
                     wall.reload()
                 }.disabled(wall.loading || wall.refreshing)
+                Button("使用引导") { Core.shared.showOnboarding() }
+                    .disabled(Core.shared.tour.isActive)
             }
             }
             .padding(20)
             .frame(width: 460, alignment: .leading)
+        }
+        .frame(width: 460, height: 640)
+        .onAppear {
+            if let target = router.scrollTarget {
+                DispatchQueue.main.async { scroll(proxy, to: target, animated: false) }
+            }
+        }
+        .onChange(of: router.scrollTarget) { _, target in
+            guard let target else { return }
+            scroll(proxy, to: target)
+        }
         }
         .frame(width: 460, height: 640)
         .alert("刷新专辑墙？", isPresented: $pendingWallRefresh) {
@@ -164,6 +184,33 @@ struct SettingsView: View {
             accessibilityTrusted = QQMusicMenuControl.isTrusted
         }
     }
+
+    private func scroll(_ proxy: ScrollViewProxy, to target: String, animated: Bool = true) {
+        let anchor: UnitPoint
+        switch target {
+        case "lyrics": anchor = .bottom
+        case "run": anchor = .top
+        default: anchor = .center
+        }
+        let action = { proxy.scrollTo(target, anchor: anchor) }
+        if animated { withAnimation(.easeInOut(duration: 0.3)) { action() } } else { action() }
+    }
+}
+
+/// 引导时给对应设置板块加一圈高亮描边
+extension View {
+    func tourSection(_ router: SettingsRouter, _ id: String) -> some View {
+        self
+            .id(id)
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(Color(red: 0.42, green: 0.35, blue: 0.90), lineWidth: 2.4)
+                    .padding(-2)
+                    .opacity(router.highlight == id ? 1 : 0)
+                    .allowsHitTesting(false)
+            )
+            .animation(.easeInOut(duration: 0.22), value: router.highlight)
+    }
 }
 
 /// 主窗口右上角的齿轮, 点击弹出设置
@@ -181,7 +228,7 @@ struct SettingsButton: View {
         .onHover { hover = $0 }
         .opacity(hover || router.isPresented ? 1 : 0.5)
         .animation(.easeOut(duration: 0.2), value: hover)
-        .popover(isPresented: $router.isPresented, arrowEdge: .bottom) { SettingsView(display: display, wall: wall) }
+        .popover(isPresented: $router.isPresented, arrowEdge: .bottom) { SettingsView(display: display, wall: wall, router: router) }
         .padding(16)
         .help("设置")
     }

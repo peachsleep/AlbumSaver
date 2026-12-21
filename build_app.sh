@@ -21,6 +21,8 @@ clang -bundle -fobjc-arc -arch arm64 -arch x86_64 \
   Sources/MediaRemoteHelper/mrhelper.m -o $APP/Contents/Resources/libMRRead.bundle
 cp Sources/MediaRemoteHelper/mrhelper.pl $APP/Contents/Resources/
 cp packaging/AppIcon.icns $APP/Contents/Resources/AppIcon.icns
+mkdir -p $APP/Contents/Resources/zh-Hans.lproj
+printf '"__unused__" = "__unused__";\n' > $APP/Contents/Resources/zh-Hans.lproj/Localizable.strings
 
 cat > $APP/Contents/Info.plist <<P
 <?xml version="1.0" encoding="UTF-8"?>
@@ -36,6 +38,8 @@ cat > $APP/Contents/Info.plist <<P
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
+<key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+<key>CFBundleLocalizations</key><array><string>zh-Hans</string></array>
 <key>NSHumanReadableCopyright</key><string>Copyright © 2026 AlbumSaver</string>
 <key>NSAppleEventsUsageDescription</key><string>读取并控制音乐软件正在播放的曲目、封面与播放状态</string>
 <key>NSHighResolutionCapable</key><true/>

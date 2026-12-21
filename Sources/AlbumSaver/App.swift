@@ -94,5 +94,30 @@ struct AlbumSaverApp: App {
         MenuBarExtra("AlbumSaver", systemImage: "music.note.tv") {
             MenuContent(display: Core.shared.display)
         }
+        .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("关于 AlbumSaver") { NSApp.orderFrontStandardAboutPanel(nil) }
+            }
+            CommandGroup(after: .appInfo) {
+                Button("设置…") { Core.shared.showSettings() }
+                    .keyboardShortcut(",", modifiers: .command)
+                Button("使用引导…") { Core.shared.showOnboarding() }
+            }
+            CommandGroup(replacing: .appVisibility) {
+                Button("隐藏 AlbumSaver") { NSApp.hide(nil) }
+                    .keyboardShortcut("h", modifiers: .command)
+                Button("隐藏其他") { NSApp.hideOtherApplications(nil) }
+                    .keyboardShortcut("h", modifiers: [.command, .option])
+                Button("全部显示") { NSApp.unhideAllApplications(nil) }
+            }
+            CommandGroup(replacing: .appTermination) {
+                Button("退出 AlbumSaver") { NSApp.terminate(nil) }
+                    .keyboardShortcut("q", modifiers: .command)
+            }
+            CommandGroup(replacing: .help) {
+                Button("使用引导…") { Core.shared.showOnboarding() }
+                Button("打开设置…") { Core.shared.showSettings() }
+            }
+        }
     }
 }
