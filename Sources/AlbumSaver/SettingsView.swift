@@ -12,6 +12,9 @@ struct SettingsView: View {
     @AppStorage(Appearance.wallBrightnessKey) private var wallBrightness = Appearance.defaultWallBrightness
     @AppStorage(Appearance.musicBrightnessKey) private var musicBrightness = Appearance.defaultMusicBrightness
     @ObservedObject private var platformSettings = PlatformSettings.shared
+    @ObservedObject private var wallSettings = WallSettings.shared
+    @State private var pendingWallRefresh = false
+    @State private var orderCheckTask: Task<Void, Never>?
 
     var body: some View {
         ScrollView {
@@ -37,6 +40,15 @@ struct SettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     PlatformOrderEditor(settings: platformSettings)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
+            }
+
+            GroupBox("专辑墙") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("选择专辑墙的封面来源并拖动调整顺序，越靠上优先级越高。QQ音乐、网易云音乐会读取本机的歌单与最近播放记录，记录不足或抓不到时用各自榜单补足；未登录时直接看榜单。只有一个音乐平台在线时会把它的封面来源提到最前，让专辑墙随播放平台调整；多个平台同时在线时以这里的顺序为准。")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    WallSourceOrderEditor(settings: wallSettings)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
             }
 
@@ -101,6 +113,28 @@ struct SettingsView: View {
             .frame(width: 460, alignment: .leading)
         }
         .frame(width: 460, height: 640)
+        .alert("刷新专辑墙？", isPresented: $pendingWallRefresh) {
+            Button("刷新封面墙") { wall.reload() }
+            Button("暂不刷新", role: .cancel) {}
+        } message: {
+            Text("调整后的来源顺序会影响当前正在显示的专辑墙，是否立即按新顺序刷新？")
+        }
+        .onChange(of: wallSettings.order) { _, newOrder in
+            // 拖动过程中会连续改顺序，停下来后再判断一次；只在实际影响当前专辑墙时提示
+            orderCheckTask?.cancel()
+            orderCheckTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                guard !Task.isCancelled else { return }
+                let active = Core.shared.model.music.activePlatform
+                let effective = WallSettings.effectiveOrder(base: newOrder,
+                                                           activePlatform: active,
+                                                           running: WallSettings.runningPlatforms())
+                if wall.wouldChangeDisplay(with: effective) {
+                    pendingWallRefresh = true
+                }
+            }
+        }
+        .onDisappear { orderCheckTask?.cancel() }
     }
 }
 
@@ -122,6 +156,69 @@ struct SettingsButton: View {
         .popover(isPresented: $router.isPresented, arrowEdge: .bottom) { SettingsView(display: display, wall: wall) }
         .padding(16)
         .help("设置")
+    }
+}
+
+private struct WallSourceOrderEditor: View {
+    @ObservedObject var settings: WallSettings
+    @State private var dragging: WallSource?
+
+    var body: some View {
+        VStack(spacing: 6) {
+            ForEach(Array(settings.order.enumerated()), id: \.element) { index, source in
+                HStack(spacing: 10) {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Text(source.displayName).font(.system(size: 13, weight: .medium))
+                        .lineLimit(1).minimumScaleFactor(0.85)
+                    Spacer(minLength: 4)
+                    if index == 0 {
+                        Text("默认优先")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    }
+                    Button { settings.shift(source, by: -1) } label: { Image(systemName: "chevron.up") }
+                        .buttonStyle(.plain).disabled(index == 0).opacity(index == 0 ? 0.25 : 0.7)
+                    Button { settings.shift(source, by: 1) } label: { Image(systemName: "chevron.down") }
+                        .buttonStyle(.plain)
+                        .disabled(index == settings.order.count - 1)
+                        .opacity(index == settings.order.count - 1 ? 0.25 : 0.7)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(dragging == source ? 0.12 : 0.06)))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor.opacity(dragging == source ? 0.6 : 0), lineWidth: 1))
+                .contentShape(Rectangle())
+                .onDrag {
+                    dragging = source
+                    return NSItemProvider(object: source.rawValue as NSString)
+                }
+                .onDrop(of: [UTType.text], delegate: WallSourceOrderDropDelegate(item: source, settings: settings, dragging: $dragging))
+            }
+        }
+    }
+}
+
+private struct WallSourceOrderDropDelegate: DropDelegate {
+    let item: WallSource
+    let settings: WallSettings
+    @Binding var dragging: WallSource?
+
+    func validateDrop(info: DropInfo) -> Bool { dragging != nil }
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+    func performDrop(info: DropInfo) -> Bool {
+        dragging = nil
+        return true
+    }
+    func dropEntered(info: DropInfo) {
+        guard let dragging, dragging != item,
+              let from = settings.order.firstIndex(of: dragging),
+              let to = settings.order.firstIndex(of: item) else { return }
+        withAnimation(.easeInOut(duration: 0.15)) {
+            settings.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
+        }
     }
 }
 

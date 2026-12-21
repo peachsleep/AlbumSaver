@@ -98,6 +98,7 @@ final class Core {
     func start() {
         guard !started else { return }
         started = true
+        wall.bind(music: model.music)
         model.start()
         display.start(core: self)
     }

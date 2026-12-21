@@ -1,59 +1,149 @@
 import SwiftUI
 import AppKit
 import QuartzCore
+import Combine
 
 @MainActor
 final class WallModel: ObservableObject {
     @Published var covers: [Cover] = []
     @Published var loading = false
     private let lib = CoverLibrary()
+    private let settings = WallSettings.shared
     private var loadTask: Task<Void, Never>?
     private var warmTask: Task<Void, Never>?
     private var loadGeneration = 0
+    /// 当前这次显示使用的有效来源顺序(可能是按在线平台提升后的顺序)
+    private var currentOrder: [WallSource] = []
+    private var currentBoosted: Set<WallSource> = []
+    private var appliedOrder: [WallSource] = []
+    private var sourceCounts: [WallSource: Int] = [:]
+    private var bag = Set<AnyCancellable>()
+    private var observers: [NSObjectProtocol] = []
+    private weak var music: MusicBridge?
 
     func loadIfNeeded() {
         guard covers.isEmpty, !loading else { return }
-        startLoad()
+        let running = WallSettings.runningPlatforms()
+        startLoad(order: WallSettings.effectiveOrder(base: settings.order, activePlatform: music?.activePlatform, running: running),
+                  boosted: WallSettings.boostedSources(activePlatform: music?.activePlatform, running: running),
+                  fullRefresh: false)
     }
 
-    /// 手动刷新(设置页按钮 / 导入图片后): 重新取一次封面
+    /// 手动刷新(设置页按钮 / 导入图片后): 按当前有效顺序重新取一次封面
     func reload() {
-        cancelLoading()
-        covers = []
-        startLoad()
+        let running = WallSettings.runningPlatforms()
+        startLoad(order: WallSettings.effectiveOrder(base: settings.order, activePlatform: music?.activePlatform, running: running),
+                  boosted: WallSettings.boostedSources(activePlatform: music?.activePlatform, running: running),
+                  fullRefresh: true)
     }
 
-    private func startLoad() {
-        guard !loading else { return }
+    /// 跟随当前音乐播放平台: 平台变化导致有效来源顺序变化时自动调整封面墙
+    func bind(music: MusicBridge) {
+        self.music = music
+        music.$activePlatform
+            .combineLatest(music.$musicRunning)
+            .sink { [weak self] active, _ in
+                Task { @MainActor in self?.platformContextChanged(active: active) }
+            }
+            .store(in: &bag)
+        // 另一个音乐平台启动/退出也会改变"在线平台数量"，从而影响是否按单平台提升
+        let ws = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            let token = ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                guard let bid = app?.bundleIdentifier,
+                      MusicPlatform.allCases.contains(where: { $0.bundleID == bid }) else { return }
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.platformContextChanged(active: self.music?.activePlatform)
+                }
+            }
+            observers.append(token)
+        }
+    }
+
+    private func platformContextChanged(active: MusicPlatform?) {
+        let running = WallSettings.runningPlatforms()
+        let newOrder = WallSettings.effectiveOrder(base: settings.order, activePlatform: active, running: running)
+        let newBoosted = WallSettings.boostedSources(activePlatform: active, running: running)
+        guard newOrder != currentOrder || newBoosted != currentBoosted else { return }
+        guard !covers.isEmpty || loading else {
+            currentOrder = newOrder
+            currentBoosted = newBoosted
+            return
+        }
+        NSLog("AS wall platform change -> reload order=\(newOrder.map(\.rawValue)) boosted=\(newBoosted.map(\.rawValue))")
+        startLoad(order: newOrder, boosted: newBoosted, fullRefresh: true)
+    }
+
+    /// 设置里调整顺序后, 判断新的有效顺序是否真的会改变当前显示的专辑墙
+    func wouldChangeDisplay(with newOrder: [WallSource]) -> Bool {
+        guard !covers.isEmpty, !appliedOrder.isEmpty else { return false }
+        if newOrder == appliedOrder { return false }
+        guard !sourceCounts.isEmpty else { return true }
+        func contributors(_ order: [WallSource]) -> [WallSource] {
+            order.filter { (sourceCounts[$0] ?? 0) > 0 }
+        }
+        return contributors(appliedOrder) != contributors(newOrder)
+    }
+
+    private func summary(_ cs: [Cover]) -> String {
+        let counts = Dictionary(grouping: cs, by: \.source).mapValues(\.count)
+        return counts.map { "\($0.key.rawValue)=\($0.value)" }.sorted().joined(separator: ",")
+    }
+
+    private func startLoad(order: [WallSource], boosted: Set<WallSource>, fullRefresh: Bool) {
+        if loading && !fullRefresh { return }
         loading = true
         loadGeneration += 1
         let gen = loadGeneration
         loadTask?.cancel()
-        NSLog("AS wall load begin gen=\(gen)")
+        warmTask?.cancel()
+        currentOrder = order
+        currentBoosted = boosted
+        appliedOrder = order
+        NSLog("AS wall load begin gen=\(gen) full=\(fullRefresh) order=\(order.map(\.rawValue)) boosted=\(boosted.map(\.rawValue))")
         loadTask = Task { [weak self] in
             guard let self else { return }
-            // 先看磁盘里已有的缩略图
-            let quick = await lib.loadQuick(limit: 96)
+            if fullRefresh {
+                // 先按新顺序显示已缓存封面(即时反馈), 再完整拉取并更新
+                let quick = await self.lib.loadQuick(limit: 96, order: order)
+                if Task.isCancelled || self.loadGeneration != gen { return }
+                if !quick.isEmpty { self.covers = quick }
+                let cs = await self.lib.load(order: order, boosted: boosted)
+                if Task.isCancelled || self.loadGeneration != gen { return }
+                self.covers = cs
+                self.sourceCounts = Dictionary(grouping: cs, by: \.source).mapValues(\.count)
+                NSLog("AS wall refreshed \(cs.count) covers; by source: \(self.summary(cs))")
+                self.loading = false
+                self.loadTask = nil
+                return
+            }
+            // 首次展示: 先看磁盘里已有的缩略图
+            let quick = await self.lib.loadQuick(limit: 96, order: order)
             if Task.isCancelled || self.loadGeneration != gen { return }
             if !quick.isEmpty {
-                // 封面墙一旦显示出来就不再自动替换: 先在后台把剩余封面写入磁盘缓存(下次刷新/启动可用), 不回写当前显示
+                // 封面墙一旦显示出来就不再自动替换: 后台把剩余封面写入磁盘缓存并统计来源, 不回写当前显示
                 self.covers = quick
                 self.loading = false
                 self.loadTask = nil
                 self.warmTask?.cancel()
                 self.warmTask = Task { [weak self] in
                     guard let self else { return }
-                    _ = await self.lib.load()
-                    _ = self
+                    let cs = await self.lib.load(order: order, boosted: boosted)
+                    if Task.isCancelled || self.loadGeneration != gen { return }
+                    self.sourceCounts = Dictionary(grouping: cs, by: \.source).mapValues(\.count)
+                    NSLog("AS wall warm cache \(cs.count) covers; by source: \(self.summary(cs))")
                 }
                 NSLog("AS wall shown from cache \(quick.count) covers; warming cache in background")
                 return
             }
             // 本地缓存为空时等完整结果, 一次显示到位
-            let cs = await lib.load()
+            let cs = await self.lib.load(order: order, boosted: boosted)
             if Task.isCancelled || self.loadGeneration != gen { return }
             self.covers = cs
-            NSLog("AS wall loaded \(cs.count) covers; by source: \(Dictionary(grouping: cs, by: \.source).mapValues(\.count))")
+            self.sourceCounts = Dictionary(grouping: cs, by: \.source).mapValues(\.count)
+            NSLog("AS wall loaded \(cs.count) covers; by source: \(self.summary(cs))")
             self.loading = false
             self.loadTask = nil
         }

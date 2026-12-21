@@ -7,6 +7,7 @@ let package = Package(
         .target(name: "MediaRemoteBridge", path: "Sources/MediaRemoteBridge",
                 publicHeadersPath: "include"),
         .executableTarget(name: "AlbumSaver", dependencies: ["MediaRemoteBridge"], path: "Sources/AlbumSaver",
-                          swiftSettings: [.swiftLanguageMode(.v5)])
+                          swiftSettings: [.swiftLanguageMode(.v5)],
+                          linkerSettings: [.linkedLibrary("sqlite3")])
     ]
 )
