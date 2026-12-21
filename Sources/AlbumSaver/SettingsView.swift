@@ -15,6 +15,7 @@ struct SettingsView: View {
     @ObservedObject private var wallSettings = WallSettings.shared
     @State private var pendingWallRefresh = false
     @State private var orderCheckTask: Task<Void, Never>?
+    @State private var accessibilityTrusted = QQMusicMenuControl.isTrusted
 
     var body: some View {
         ScrollView {
@@ -40,6 +41,21 @@ struct SettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     PlatformOrderEditor(settings: platformSettings)
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(accessibilityTrusted
+                             ? "已允许辅助功能权限：即使 Bilibili、浏览器等其他应用占用了系统媒体控制，也能准确控制 QQ音乐。"
+                             : "当 Bilibili、浏览器等其他应用占用了系统媒体控制时，要准确控制 QQ音乐 需要开启「辅助功能」权限。")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if !accessibilityTrusted {
+                            Button("去开启") {
+                                _ = QQMusicMenuControl.requestTrustPrompt()
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                                    QQMusicMenuControl.openAccessibilitySettings()
+                                }
+                            }.controlSize(.small)
+                        }
+                    }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
             }
 
@@ -147,6 +163,10 @@ struct SettingsView: View {
             }
         }
         .onDisappear { orderCheckTask?.cancel() }
+        .onAppear { accessibilityTrusted = QQMusicMenuControl.isTrusted }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            accessibilityTrusted = QQMusicMenuControl.isTrusted
+        }
     }
 }
 

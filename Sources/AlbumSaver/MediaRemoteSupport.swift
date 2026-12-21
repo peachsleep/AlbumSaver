@@ -167,6 +167,27 @@ final class MediaRemoteHelper: @unchecked Sendable {
         return r
     }
 
+    /// 系统当前选中的「正在播放」应用 PID; 返回 -1 表示未知/超时/helper 不可用。
+    /// macOS 15.4+ 会把第三方的 MediaRemote 控制命令转交给这个应用, 因此发送前要确认它是不是目标音乐平台。
+    func nowPlayingPID(timeout: TimeInterval = 1.0) -> pid_t {
+        lock.lock()
+        defer { lock.unlock() }
+        guard ensureStartedLocked() else { return -1 }
+        do {
+            try inPipe?.fileHandleForWriting.write(contentsOf: Data("now\n".utf8))
+        } catch {
+            stopLocked()
+            return -1
+        }
+        guard let line = readLineLocked(timeout: timeout) else {
+            stopLocked()
+            return -1
+        }
+        guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+              let pid = obj["pid"] as? Int else { return -1 }
+        return pid_t(pid)
+    }
+
     func shutdown() {
         lock.lock()
         defer { lock.unlock() }

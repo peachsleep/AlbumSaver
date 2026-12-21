@@ -169,6 +169,22 @@ static NSDictionary *Query(NSString *bundle, BOOL includeArtwork) {
     return out;
 }
 
+static NSDictionary *NowPlayingPID(void) {
+    void *h = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW | RTLD_LOCAL);
+    typedef void (*GetPidFn)(dispatch_queue_t, void (^)(int));
+    GetPidFn fn = h ? (GetPidFn)dlsym(h, "MRMediaRemoteGetNowPlayingApplicationPID") : NULL;
+    if (!fn) return @{@"pid": @(-1)};
+    dispatch_queue_t q = dispatch_queue_create("local.albumsaver.nowpid", DISPATCH_QUEUE_SERIAL);
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    __block int pid = -1;
+    fn(q, ^(int p) {
+        pid = p;
+        dispatch_semaphore_signal(sem);
+    });
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)));
+    return @{@"pid": @(pid)};
+}
+
 __attribute__((visibility("default")))
 void xs_run(void) {
     @autoreleasepool {
@@ -183,6 +199,8 @@ void xs_run(void) {
                     res = Query(parts[1], NO);
                 } else if (parts.count >= 2 && [parts[0] isEqualToString:@"art"]) {
                     res = Query(parts[1], YES);
+                } else if ([cmd isEqualToString:@"now"]) {
+                    res = NowPlayingPID();
                 } else if ([cmd isEqualToString:@"ping"]) {
                     res = @{@"ok": @YES};
                 } else {

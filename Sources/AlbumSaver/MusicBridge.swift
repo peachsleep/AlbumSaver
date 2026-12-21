@@ -58,8 +58,21 @@ final class MusicBridge: ObservableObject {
     private let artCacheLimit = 16
 
     private enum MediaCommand {
-        case play, pause, togglePlayPause, nextTrack, previousTrack, seek(Double)
+        case play, pause, nextTrack, previousTrack, seek(Double)
+
+        var debugName: String {
+            switch self {
+            case .play: return "play"
+            case .pause: return "pause"
+            case .nextTrack: return "next"
+            case .previousTrack: return "previous"
+            case .seek(let t): return "seek(\(t))"
+            }
+        }
     }
+
+    /// QQ音乐 被其他应用抢占媒体控制且尚未授权辅助功能时, 避免重复弹窗
+    private var qqBlockedPromptAt: Date?
 
     func start() {
         let center = DistributedNotificationCenter.default()
@@ -466,22 +479,151 @@ final class MusicBridge: ObservableObject {
         }
     }
 
+    /// 控制 QQ音乐 / 网易云音乐。注意: 绝不能无条件走 MediaRemote 定向命令 --
+    /// macOS 15.4+ 会把第三方的 MediaRemote 控制命令转交给系统当前选中的「正在播放」应用,
+    /// 当 Bilibili / 浏览器等正在占用媒体控制时, 那样会控制到它们身上而不是音乐平台。
     private func sendMedia(_ cmd: MediaCommand, to p: MusicPlatform) {
-        guard ASMediaRemote.isAvailable, isRunning(p) else { return }
-        let bundle = p.bundleID
-        mediaQueue.async { [weak self] in
-            var ok = false
-            switch cmd {
-            case .play: ok = ASMediaRemote.play(bundleID: bundle)
-            case .pause: ok = ASMediaRemote.pause(bundleID: bundle)
-            case .togglePlayPause: ok = ASMediaRemote.togglePlayPause(bundleID: bundle)
-            case .nextTrack: ok = ASMediaRemote.nextTrack(bundleID: bundle)
-            case .previousTrack: ok = ASMediaRemote.previousTrack(bundleID: bundle)
-            case .seek(let t): ok = ASMediaRemote.seek(bundleID: bundle, toTime: t)
-            }
-            if !ok { NSLog("AS media command failed \(cmd) for \(bundle)") }
-            Task { @MainActor in self?.pollLater(0.25) }
+        guard isRunning(p) else { return }
+        switch p {
+        case .netease:
+            sendNetease(cmd)
+        case .qqMusic:
+            controlQQMusic(cmd)
+        case .appleMusic, .spotify:
+            break
         }
+    }
+
+    // MARK: 网易云音乐: orpheus:// URL Scheme 直接发给客户端, 不受系统"正在播放"归属影响
+
+    private func sendNetease(_ cmd: MediaCommand) {
+        let payload: [String: Any]
+        switch cmd {
+        case .play: payload = ["cmd": "resume"]
+        case .pause: payload = ["cmd": "pause"]
+        case .nextTrack: payload = ["cmd": "next"]
+        case .previousTrack: payload = ["cmd": "previous"]
+        case .seek(let t): payload = ["cmd": "seek", "value": max(0, t)]
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let url = URL(string: "orpheus://" + data.base64EncodedString()) else {
+            NSLog("AS netease orpheus build failed \(cmd.debugName)")
+            return
+        }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = false
+        NSWorkspace.shared.open(url, configuration: cfg) { [weak self] _, err in
+            if let err { NSLog("AS netease orpheus failed \(cmd.debugName): \(err)") }
+            Task { @MainActor in
+                self?.pollLater(0.3)
+                self?.pollLater(0.9)
+            }
+        }
+    }
+
+    // MARK: QQ音乐
+
+    /// 真正通过 MediaRemote 给 QQ音乐 发命令(调用前必须确认系统当前选中的「正在播放」应用就是 QQ音乐)。
+    nonisolated private func sendQQMediaRemote(_ cmd: MediaCommand, bundle: String) -> Bool {
+        guard ASMediaRemote.isAvailable else { return false }
+        let ok: Bool
+        switch cmd {
+        case .play: ok = ASMediaRemote.play(bundleID: bundle)
+        case .pause: ok = ASMediaRemote.pause(bundleID: bundle)
+        case .nextTrack: ok = ASMediaRemote.nextTrack(bundleID: bundle)
+        case .previousTrack: ok = ASMediaRemote.previousTrack(bundleID: bundle)
+        case .seek(let t): ok = ASMediaRemote.seek(bundleID: bundle, toTime: t)
+        }
+        if !ok { NSLog("AS QQ media command failed \(cmd.debugName)") }
+        return ok
+    }
+
+    private func controlQQMusic(_ cmd: MediaCommand) {
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: MusicPlatform.qqMusic.bundleID).first else { return }
+        let pid = app.processIdentifier
+        let bundle = MusicPlatform.qqMusic.bundleID
+
+        if case .seek = cmd {
+            // 进度跳转没有对应菜单项: 只有系统当前选中的正是 QQ音乐时, MediaRemote 定向命令才会真正送达 QQ音乐
+            mediaQueue.async { [weak self] in
+                var ok = false
+                if MediaRemoteHelper.shared.nowPlayingPID() == pid, let self {
+                    ok = self.sendQQMediaRemote(cmd, bundle: bundle)
+                }
+                if !ok { NSLog("AS QQ seek skipped (not elected or failed) qq=\(pid)") }
+                Task { @MainActor in self?.pollLater(0.25) }
+            }
+            return
+        }
+
+        let menuItem: QQMusicMenuControl.Item
+        switch cmd {
+        case .play, .pause: menuItem = .playPause
+        case .nextTrack: menuItem = .next
+        case .previousTrack: menuItem = .previous
+        case .seek: return
+        }
+
+        if QQMusicMenuControl.isTrusted {
+            // 有辅助功能权限: 直接按 QQ音乐 菜单栏「播放控制」里的菜单项, 命令一定落在 QQ音乐 自己身上
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                var ok = false
+                // 冷启动 QQ音乐 时菜单栏可能还没建好, 稍等重试几次
+                for attempt in 0..<4 {
+                    if QQMusicMenuControl.press(menuItem, pid: pid) { ok = true; break }
+                    if attempt < 3 { Thread.sleep(forTimeInterval: 0.4) }
+                }
+                if !ok {
+                    // 菜单结构异常时兜底: 若系统当前选中的正是 QQ音乐, MediaRemote 命令仍能送达
+                    if let self, MediaRemoteHelper.shared.nowPlayingPID() == pid {
+                        ok = self.sendQQMediaRemote(cmd, bundle: bundle)
+                    }
+                    NSLog("AS QQ menu press failed \(menuItem.debugName), fallback media=\(ok) pid=\(pid)")
+                }
+                Task { @MainActor in
+                    self?.pollLater(0.25)
+                    self?.pollLater(0.9)
+                }
+            }
+            return
+        }
+
+        // 没有辅助功能权限: 先看系统当前选中的「正在播放」应用是不是 QQ音乐 自己;
+        // 是的话 MediaRemote 定向命令(即使被系统重定向)也会落到 QQ音乐; 不是的话绝不发送, 避免控制到 Bilibili 等应用
+        mediaQueue.async { [weak self] in
+            let elected = MediaRemoteHelper.shared.nowPlayingPID()
+            if elected == pid {
+                if let self { _ = self.sendQQMediaRemote(cmd, bundle: bundle) }
+                Task { @MainActor in self?.pollLater(0.25) }
+            } else {
+                NSLog("AS QQ control blocked (elected=\(elected) qq=\(pid)), need Accessibility")
+                Task { @MainActor in self?.notifyQQControlBlocked(cmd) }
+            }
+        }
+    }
+
+    /// QQ音乐 命令被系统重定向挡住: 回滚乐观状态并提示授权辅助功能
+    @MainActor
+    private func notifyQQControlBlocked(_ cmd: MediaCommand) {
+        commandPlayState.removeValue(forKey: .qqMusic)
+        if var snap = snapshots[.qqMusic] {
+            switch cmd {
+            case .play: snap.playing = false
+            case .pause: snap.playing = true
+            case .nextTrack, .previousTrack, .seek: break
+            }
+            snapshots[.qqMusic] = snap
+            if activePlatform == .qqMusic {
+                basePosition = position
+                baseTime = Date()
+                playing = snap.playing
+            }
+        }
+        let now = Date()
+        if let t = qqBlockedPromptAt, now.timeIntervalSince(t) < 15 { return }
+        qqBlockedPromptAt = now
+        pollLater(0.05)
+        QQMusicControlNotice.showBlockedAlert()
     }
 
     func next() {
@@ -517,7 +659,7 @@ final class MusicBridge: ObservableObject {
             sendScript(p, "playpause")
         } else {
             setOptimisticPlaying(p, playing)
-            sendMedia(.togglePlayPause, to: p)
+            sendMedia(playing ? .play : .pause, to: p)
         }
     }
 
@@ -569,7 +711,7 @@ final class MusicBridge: ObservableObject {
                 if playing {
                     playing = false
                     setOptimisticPlaying(p, false)
-                    sendMedia(.togglePlayPause, to: p)
+                    sendMedia(.pause, to: p)
                 } else {
                     playing = true
                     setOptimisticPlaying(p, true)
@@ -588,12 +730,24 @@ final class MusicBridge: ObservableObject {
                 switch action {
                 case .playPause:
                     self.sendMedia(.play, to: p)
+                    if p == .netease {
+                        // 网易云刚启动时 CEF 页面还没注册消息处理器, 第一条 orpheus 可能丢失; resume 是幂等的, 补发两次
+                        for delay in [0.9, 1.9] {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                                self?.sendMedia(.play, to: p)
+                            }
+                        }
+                    }
                 case .next:
                     self.sendMedia(.nextTrack, to: p)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.sendMedia(.play, to: p) }
+                    if p == .netease {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in self?.sendMedia(.play, to: p) }
+                    }
                 case .previous:
                     self.sendMedia(.previousTrack, to: p)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.sendMedia(.play, to: p) }
+                    if p == .netease {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in self?.sendMedia(.play, to: p) }
+                    }
                 }
             }
         }
