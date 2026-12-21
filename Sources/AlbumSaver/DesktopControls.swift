@@ -85,31 +85,46 @@ final class DesktopControls {
                                                                onFullscreen: { [weak self] in self?.onFullscreen() },
                                                                onClose: { [weak self] in self?.onClose() }))
         host.frame = CGRect(origin: .zero, size: Self.designSize)
+        host.wantsLayer = true
         p.contentView = host
+        p.contentView?.wantsLayer = true
+        p.contentView?.layer?.masksToBounds = false
         panel = p
         return p
     }
 
-    /// 与 NowPlayingView 里 0.8s easeInOut 的 centerStage 平移动画同步, 让单独面板绘制的控制条和画面一起移动
+    /// 与 NowPlayingView 的 centerStage 平移动画严格同步: 不再用 AppKit 的窗口逐帧动画(会慢几帧),
+    /// 而是把窗口直接定位到终点、让内容层用和 SwiftUI 相同的 Core Animation 曲线(0.8s easeInOut)从原位置滑过去,
+    /// 两者在同一帧提交、同一个 GPU 合成时钟下运动, 封面/歌名/进度条/按钮作为一整块一起走。
     func animateCenterStage(_ centered: Bool) {
         guard let p = panel, shown, p.frame.width > 10 else { return }
         let scale = p.frame.width / Self.designSize.width
         let dx = (centered ? 290 : -290) * scale
-        let target = p.frame.offsetBy(dx: dx, dy: 0)
-        shiftingUntil = Date().addingTimeInterval(0.82)
+        shiftingUntil = Date().addingTimeInterval(0.84)
         latestReportedFrame = nil
-        NSAnimationContext.runAnimationGroup { c in
-            c.duration = 0.8
-            c.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            p.animator().setFrame(target, display: true)
-        } completionHandler: { [weak self] in
-            Task { @MainActor in
-                guard let self, let p = self.panel, self.shown else { return }
-                self.shiftingUntil = nil
-                // 正常情况下动画终点与 SwiftUI 画面对齐; 只有两者偏差明显时才用实际布局位置校正
-                if let reported = self.latestReportedFrame, abs(reported.midX - p.frame.midX) > 8 {
-                    p.setFrame(reported, display: true)
-                }
+        guard let layer = p.contentView?.layer else { return }
+        // 当前屏幕上实际显示的位置(动画进行中也能取到中间值), 保证连续反向切换也不跳
+        let currentTx = ((layer.presentation() as? CALayer)?.value(forKeyPath: "transform.translation.x") as? CGFloat) ?? 0
+        let target = p.frame.offsetBy(dx: dx, dy: 0)
+        p.setFrame(target, display: false)
+        layer.removeAnimation(forKey: "stageShift")
+        let anim = CABasicAnimation(keyPath: "transform.translation.x")
+        anim.fromValue = currentTx - dx
+        anim.toValue = 0
+        anim.duration = 0.8
+        anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        anim.isRemovedOnCompletion = true
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.transform = CATransform3DIdentity
+        layer.add(anim, forKey: "stageShift")
+        CATransaction.commit()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.84) { [weak self] in
+            guard let self, let p = self.panel, self.shown else { return }
+            self.shiftingUntil = nil
+            // 正常情况下动画终点与 SwiftUI 画面对齐; 只有两者偏差明显时才用实际布局位置校正
+            if let reported = self.latestReportedFrame, abs(reported.midX - p.frame.midX) > 8 {
+                p.setFrame(reported, display: true)
             }
         }
     }
