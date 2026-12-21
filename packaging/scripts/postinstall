@@ -1,0 +1,8 @@
+#!/bin/bash
+# 无开发者账号分发：移除安装后 App 上的下载隔离属性，
+# 避免用户通过“右键/仍要打开”安装后，首次启动 App 仍被 Gatekeeper 拦截。
+APP="/Applications/AlbumSaver.app"
+if [ -d "$APP" ]; then
+    /usr/bin/xattr -dr com.apple.quarantine "$APP" >/dev/null 2>&1 || true
+fi
+exit 0

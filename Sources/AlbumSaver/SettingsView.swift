@@ -127,12 +127,7 @@ struct SettingsView: View {
 
             HStack {
                 Button("立即全屏") { display.showOverlayNow() }
-                Button("导入图片…") {
-                    let p = NSOpenPanel()
-                    p.allowsMultipleSelection = true; p.canChooseDirectories = true; p.canChooseFiles = true
-                    p.allowedContentTypes = [.image]
-                    if p.runModal() == .OK { wall.importImages(p.urls.flatMap(RootView.expand)) }
-                }
+                Button("导入图片…") { wall.pickImagesAndImport() }
                 Button("刷新封面墙") {
                     wall.reload()
                 }.disabled(wall.loading || wall.refreshing)

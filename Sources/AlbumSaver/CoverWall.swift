@@ -167,10 +167,84 @@ final class WallModel: ObservableObject {
         refreshing = false
     }
 
+    /// 弹出文件选择框(可多选, 也可选文件夹)并导入到专辑墙
+    @MainActor
+    func pickImagesAndImport() {
+        let p = NSOpenPanel()
+        p.title = "导入图片到专辑墙"
+        p.message = "可按住 Command 或 Shift 一次选择多张图片，也可以直接选择文件夹"
+        p.prompt = "导入"
+        p.allowsMultipleSelection = true
+        p.canChooseDirectories = true
+        p.canChooseFiles = true
+        p.allowedContentTypes = [.image]
+        p.allowsOtherFileTypes = false
+        NSApp.activate(ignoringOtherApps: true)
+        if p.runModal() == .OK {
+            let urls = p.urls.flatMap(RootView.expand)
+            importImages(urls)
+        }
+    }
+
+    /// 导入图片并在屏幕上显示 3 秒结果提示(成功 / 失败及原因)
     func importImages(_ urls: [URL]) {
+        if urls.isEmpty {
+            ToastCenter.shared.show(kind: .failure, title: "导入失败",
+                                    detail: "没有找到可导入的图片：选中的文件夹里没有支持的图片，或没有选中任何文件")
+            return
+        }
         Task {
-            _ = await lib.importImages(urls)
-            self.reload()
+            let result = await lib.importImages(urls)
+            if result.imported > 0 {
+                await refreshAfterImport()
+            }
+            showImportToast(result)
+        }
+    }
+
+    /// 导入后立即用磁盘缓存重排一次(新导入的图片排在最前), 不必等 1–3 分钟的完整刷新
+    private func refreshAfterImport() async {
+        let running = WallSettings.runningPlatforms()
+        let order = WallSettings.effectiveOrder(base: settings.baseOrder, activePlatform: music?.activePlatform, running: running)
+        let boosted = WallSettings.boostedSources(activePlatform: music?.activePlatform, running: running)
+        if loading || refreshing { cancelLoading() }
+        let quick = await lib.loadQuick(limit: 96, order: order)
+        if quick.isEmpty {
+            reload()
+            return
+        }
+        covers = quick
+        sourceCounts = Dictionary(grouping: quick, by: \.source).mapValues(\.count)
+        currentOrder = order
+        currentBoosted = boosted
+        appliedOrder = order
+    }
+
+    private func showImportToast(_ result: ImportResult) {
+        if result.failures.isEmpty {
+            NSLog("AS import done: \(result.imported) ok")
+        } else {
+            let detail = result.failures.map { "\($0.name): \($0.reason)" }.joined(separator: "; ")
+            NSLog("AS import done: \(result.imported) ok, \(result.failures.count) failed (\(detail))")
+        }
+        let failCount = result.failures.count
+        let total = result.imported + failCount
+        if failCount == 0 {
+            ToastCenter.shared.show(kind: .success, title: "导入成功",
+                                    detail: "已导入 \(result.imported) 张图片，已显示在专辑墙最前面")
+            return
+        }
+        // 失败原因: 最多列出前 2 个文件, 其余用"等 N 个文件"概括; 相同原因合并说明
+        let listed = result.failures.prefix(2).map { "\($0.name)：\($0.reason)" }.joined(separator: "；")
+        let more = failCount > 2 ? " 等 \(failCount) 个文件" : ""
+        let reason = failCount == 1 ? "\(listed)" : "\(listed)\(more)"
+        if result.imported > 0 {
+            ToastCenter.shared.show(kind: .warning,
+                                    title: "已导入 \(result.imported) 张，\(failCount) 张失败",
+                                    detail: reason)
+        } else {
+            let detail = failCount == 1 ? reason : "共 \(total) 个文件失败：\(reason)"
+            ToastCenter.shared.show(kind: .failure, title: "导入失败", detail: detail)
         }
     }
 }

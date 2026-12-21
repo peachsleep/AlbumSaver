@@ -60,6 +60,7 @@ final class Core {
     let wall = WallModel()
     let display = DisplayController()
     let settings = SettingsRouter()
+    let onboarding = OnboardingRouter()
     private var started = false
     private var mainWindow: NSWindow?
     func showMainWindow() {
@@ -73,10 +74,9 @@ final class Core {
             w.minSize = NSSize(width: 720, height: 450)
             w.backgroundColor = .black
             let surface = WindowSurface(kind: .window)
-            w.contentView = NSHostingView(rootView: ZStack(alignment: .topTrailing) {
-                RootView(model: model, music: model.music, wall: wall, surface: surface)
-                SettingsButton(display: display, wall: wall, router: settings)
-            })
+            w.contentView = NSHostingView(rootView: MainRootView(model: model, wall: wall, display: display,
+                                                                 settings: settings, onboarding: onboarding,
+                                                                 surface: surface))
             w.center()
             mainWindow = w
             NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
@@ -95,12 +95,42 @@ final class Core {
         DispatchQueue.main.async { self.settings.isPresented = true }
     }
 
+    /// 菜单栏“使用引导…”入口: 打开主窗口并重新显示引导
+    func showOnboarding() {
+        showMainWindow()
+        DispatchQueue.main.async { self.onboarding.isPresented = true }
+    }
+
     func start() {
         guard !started else { return }
         started = true
         wall.bind(music: model.music)
         model.start()
         display.start(core: self)
+        // 首次启动: 自动打开主窗口并显示使用引导
+        if onboarding.presentIfFirstLaunch() {
+            showMainWindow()
+        }
+    }
+}
+
+/// 主窗口根视图: 播放/封面墙内容 + 右上角设置按钮, 并挂载首次使用引导
+struct MainRootView: View {
+    @ObservedObject var model: Model
+    @ObservedObject var wall: WallModel
+    @ObservedObject var display: DisplayController
+    @ObservedObject var settings: SettingsRouter
+    @ObservedObject var onboarding: OnboardingRouter
+    var surface: WindowSurface
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            RootView(model: model, music: model.music, wall: wall, surface: surface)
+            SettingsButton(display: display, wall: wall, router: settings)
+        }
+        .sheet(isPresented: $onboarding.isPresented) {
+            OnboardingView(router: onboarding)
+        }
     }
 }
 

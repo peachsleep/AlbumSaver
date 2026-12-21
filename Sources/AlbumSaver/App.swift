@@ -43,7 +43,7 @@ struct RootView: View {
         FileManager.default.fileExists(atPath: u.path, isDirectory: &isDir)
         guard isDir.boolValue else { return [u] }
         return (FileManager.default.enumerator(at: u, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? [])
-            .filter { ["jpg", "jpeg", "png", "heic", "tiff", "webp"].contains($0.pathExtension.lowercased()) }
+            .filter { ["jpg", "jpeg", "png", "heic", "heif", "tif", "tiff", "webp", "bmp", "gif"].contains($0.pathExtension.lowercased()) }
     }
 }
 
@@ -51,7 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
         MainActor.assumeIsolated {
             Core.shared.start()
-            if Core.shared.display.openMainOnLaunch { Core.shared.showMainWindow() }
+            if Core.shared.display.openMainOnLaunch && !Core.shared.onboarding.isPresented { Core.shared.showMainWindow() }
         }
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -77,14 +77,10 @@ struct MenuContent: View {
         Button("设置…") { core.showSettings() }
         Button("立即全屏") { display.showOverlayNow() }
         Divider()
-        Button("导入图片…") {
-            let p = NSOpenPanel()
-            p.allowsMultipleSelection = true; p.canChooseDirectories = true; p.canChooseFiles = true
-            p.allowedContentTypes = [.image]
-            NSApp.activate(ignoringOtherApps: true)
-            if p.runModal() == .OK { core.wall.importImages(p.urls.flatMap(RootView.expand)) }
-        }
+        Button("导入图片…") { core.wall.pickImagesAndImport() }
         Button("刷新封面墙") { core.wall.reload() }
+        Divider()
+        Button("使用引导…") { core.showOnboarding() }
         Divider()
         Button("退出") { NSApp.terminate(nil) }
     }

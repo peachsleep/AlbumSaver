@@ -1,11 +1,13 @@
 #!/bin/bash
 # 打出可分发的 .pkg 安装包（含自定义安装界面）。
+# 默认生成适合 GitHub 等渠道直接分发的版本（App ad-hoc 签名，未公证）：
+# 用户首次安装需在 系统设置 → 隐私与安全性 里点“仍要打开”放行一次，详见 packaging/INSTALL.txt。
 # 用法:
-#   ./build_pkg.sh                      # 未签名测试包，仅适合本机验证
+#   ./build_pkg.sh                      # GitHub 分发版（无需开发者账号）
 #   APP_SIGN_IDENTITY="Developer ID Application: XXX (TEAMID)" \
 #   INSTALLER_IDENTITY="Developer ID Installer: XXX (TEAMID)" \
 #   NOTARY_PROFILE="albumsaver-notary" \
-#   ./build_pkg.sh                      # 签名 + 公证 + staple 的正式发布包
+#   ./build_pkg.sh                      # 有开发者账号时的签名 + 公证版本
 # 可选环境变量: SKIP_BUILD=1（复用已有 build/AlbumSaver.app）、VERSION=1.0.0
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -31,7 +33,7 @@ if [ -n "$APP_SIGN_IDENTITY" ]; then
     --sign "$APP_SIGN_IDENTITY" "$APP"
   codesign --verify --deep --strict --verbose=2 "$APP"
 else
-  echo "!! 未设置 APP_SIGN_IDENTITY：App 保持 ad-hoc 签名，其他电脑下载后会被 Gatekeeper 拦截"
+  echo "==> GitHub 分发模式：App 使用 ad-hoc 签名（未公证，用户首次安装需按《安装说明》放行一次）"
 fi
 
 # 2) 生成组件包（payload: /Applications/AlbumSaver.app）+ 预安装脚本
@@ -55,7 +57,7 @@ if [ -n "$INSTALLER_IDENTITY" ]; then
   productsign --sign "$INSTALLER_IDENTITY" --timestamp "$OUT" "dist/.AlbumSaver-${VERSION}-signed.pkg"
   mv "dist/.AlbumSaver-${VERSION}-signed.pkg" "$OUT"
 else
-  echo "!! 未设置 INSTALLER_IDENTITY：pkg 未签名"
+  echo "==> GitHub 分发模式：pkg 未签名（安装脚本会自动清理 App 的隔离属性）"
 fi
 
 # 5) 公证并 staple（这样别人双击即可安装，无需手动绕过 Gatekeeper）
@@ -65,8 +67,21 @@ if [ -n "$NOTARY_PROFILE" ] && [ -n "$APP_SIGN_IDENTITY" ] && [ -n "$INSTALLER_I
   xcrun stapler staple "$OUT"
   xcrun stapler validate "$OUT"
 else
-  echo "!! 跳过公证：需同时设置 APP_SIGN_IDENTITY、INSTALLER_IDENTITY、NOTARY_PROFILE"
+  echo "==> 未设置开发者签名，跳过公证（GitHub 分发模式正常）"
 fi
 
-echo "==> 完成: $OUT"
+# 6) 附带安装说明并打一个方便 GitHub Release 上传的 zip
+cp packaging/INSTALL.txt "dist/安装说明.txt"
+ZIP="dist/AlbumSaver-${VERSION}.zip"
+rm -f "$ZIP"
+python3 - "$ZIP" "$OUT" "dist/安装说明.txt" <<'PY'
+import os, sys, zipfile
+out = sys.argv[1]
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    for p in sys.argv[2:]:
+        z.write(p, os.path.basename(p))
+PY
+
+echo "==> 完成: ${OUT}"
+echo "==> 发布压缩包: ${ZIP}（内含安装包与《安装说明》）"
 pkgutil --check-signature "$OUT" || true

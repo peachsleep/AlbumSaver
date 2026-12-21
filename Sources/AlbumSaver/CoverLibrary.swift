@@ -590,14 +590,56 @@ actor CoverLibrary {
 
     // MARK: - 导入
 
-    /// 导入图片: 保留原比例缩小到最长边 1000 保存
-    func importImages(_ urls: [URL]) -> Int {
+    /// 导入图片: 保留原比例缩小到最长边 1000 保存; 返回成功数量与每个失败文件的原因
+    func importImages(_ urls: [URL]) -> ImportResult {
         var n = 0
+        var failures: [ImportFailure] = []
+        let supported: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "tif", "tiff", "webp", "bmp", "gif"]
+        let fm = FileManager.default
         for u in urls {
-            guard let img = NSImage(contentsOf: u), let jpg = ImageTools.resizedJPEG(img) else { continue }
-            let name = "\(UUID().uuidString).jpg"
-            if (try? jpg.write(to: Dirs.uploads.appendingPathComponent(name))) != nil { n += 1 }
+            let displayName = u.lastPathComponent.isEmpty ? u.path : u.lastPathComponent
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: u.path, isDirectory: &isDir) else {
+                failures.append(ImportFailure(name: displayName, reason: "文件不存在或无法访问"))
+                continue
+            }
+            if isDir.boolValue {
+                failures.append(ImportFailure(name: displayName, reason: "这是一个文件夹，不是图片文件"))
+                continue
+            }
+            let ext = u.pathExtension.lowercased()
+            guard supported.contains(ext) else {
+                failures.append(ImportFailure(name: displayName, reason: "不是支持的图片格式（支持 JPG、PNG、HEIC、TIFF、WebP 等）"))
+                continue
+            }
+            // 用 ImageIO 校验并读取
+            guard let src = CGImageSourceCreateWithURL(u as CFURL, nil),
+                  CGImageSourceGetCount(src) > 0 else {
+                failures.append(ImportFailure(name: displayName, reason: "无法读取，可能图片已损坏或格式不受支持"))
+                continue
+            }
+            guard let img = NSImage(contentsOf: u), let jpg = ImageTools.resizedJPEG(img) else {
+                failures.append(ImportFailure(name: displayName, reason: "图片尺寸异常，无法处理"))
+                continue
+            }
+            let dest = Dirs.uploads.appendingPathComponent("\(UUID().uuidString).jpg")
+            do {
+                try jpg.write(to: dest, options: .atomic)
+                n += 1
+            } catch {
+                failures.append(ImportFailure(name: displayName, reason: "写入失败：\(error.localizedDescription)"))
+            }
         }
-        return n
+        return ImportResult(imported: n, failures: failures)
     }
+}
+
+struct ImportFailure: Sendable {
+    let name: String
+    let reason: String
+}
+
+struct ImportResult: Sendable {
+    let imported: Int
+    let failures: [ImportFailure]
 }

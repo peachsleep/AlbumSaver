@@ -3,3 +3,4 @@ build/
 dist/
 *.png
 !packaging/resources/*.png
+.DS_Store
