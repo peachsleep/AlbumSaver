@@ -10,10 +10,15 @@ enum DisplayMode: String, CaseIterable {
 }
 
 final class SaverWindow: NSWindow {
+    var onEscape: (() -> Void)?
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     // 默认会把窗口挤到菜单栏下面, 导致顶栏露出原壁纸; 这里允许盖住整个屏幕
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53, let onEscape { onEscape(); return }
+        super.keyDown(with: event)
+    }
 }
 
 @MainActor
@@ -81,6 +86,7 @@ final class DisplayController: ObservableObject {
     let overlayUI = OverlayUIState()
     private var cursorHidden = false
     private var cursorTimer: Timer?
+    private var escapeTimer: Timer?
     @AppStorage("tintMenuBar") var tintMenuBar = true
     @AppStorage("openMainOnLaunch") var openMainOnLaunch = true
     private var tintTask: Task<Void, Never>?
@@ -121,20 +127,35 @@ final class DisplayController: ObservableObject {
     }
 
     private var shuttingDown = false
+    private var shutdownCompletions: [() -> Void] = []
     /// 渐隐退出: 先在窗口遮挡下还原壁纸, 再把窗口淡出, 最后才结束进程
     func shutdown(completion: @escaping () -> Void) {
-        guard !shuttingDown else { return }
+        // 退出过程中再次收到退出请求(例如退出动画期间又点退出/SIGTERM), 把回调排队, 等这次退出完成一起回复
+        if shuttingDown {
+            shutdownCompletions.append(completion)
+            return
+        }
         shuttingDown = true
+        shutdownCompletions = [completion]
         let hasWindows = !windows.isEmpty
         controls.detach()
         removeMonitors()
+        cursorTimer?.invalidate(); cursorTimer = nil
+        if cursorHidden { NSCursor.unhide(); cursorHidden = false }
+        overlayUI.hideClose()
         if tint.needsRestore { tint.restoreIfNeeded() }
-        guard hasWindows else { completion(); return }
+        guard hasWindows else { finishShutdown(); return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
             self.closeWindows(duration: 1.6)
             self.shown = .none
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { completion() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { self.finishShutdown() }
         }
+    }
+
+    private func finishShutdown() {
+        let completions = shutdownCompletions
+        shutdownCompletions = []
+        completions.forEach { $0() }
     }
 
     // 锁屏时还原原壁纸(锁屏界面使用桌面壁纸), 解锁后再换回
@@ -255,6 +276,9 @@ final class DisplayController: ObservableObject {
             w.isReleasedWhenClosed = false
             w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
             w.ignoresMouseEvents = (kind == .desktop)
+            if kind == .overlay {
+                w.onEscape = { [weak self] in Task { @MainActor in self?.dismissOverlay() } }
+            }
             let f = screen.frame, vf = screen.visibleFrame
             let ins = EdgeInsets(top: f.maxY - vf.maxY, leading: vf.minX - f.minX, bottom: vf.minY - f.minY, trailing: f.maxX - vf.maxX)
             let root = RootView(model: core.model, music: core.model.music, wall: core.wall, showControls: false,
@@ -291,8 +315,9 @@ final class DisplayController: ObservableObject {
         overlayStart = Date()
         overlayUI.showClose()
         scheduleCursorHide()
-        NSApp.activate(ignoringOtherApps: true)
-        windows.first?.makeKey()
+        // 确保全屏窗口真正拿到键盘焦点(全屏只能用 Esc 退出, 没有焦点时 local 监听收不到按键)
+        ensureOverlayFocus(attempt: 0)
+        startEscapeFallback()
         // 全屏盖住只能用 Esc 退出(鼠标移动、点击都不会退出, 避免误触)
         let handler: (NSEvent) -> Bool = { [weak self] e in
             if e.type == .mouseMoved { Task { @MainActor in self?.cursorMoved() }; return false }
@@ -305,6 +330,36 @@ final class DisplayController: ObservableObject {
         if let g = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .mouseMoved], handler: { [weak self] e in
             if handler(e) { Task { @MainActor in self?.dismissOverlay() } }
         }) { monitors.append(g) }
+    }
+
+    /// 把键盘焦点交给全屏窗口(优先鼠标所在屏幕)。刚激活时焦点可能延迟生效, 所以带重试。
+    private func ensureOverlayFocus(attempt: Int) {
+        guard shown == .overlay else { return }
+        if let key = NSApp.keyWindow, windows.contains(key) { return }
+        NSApp.activate(ignoringOtherApps: true)
+        let mouse = NSEvent.mouseLocation
+        let target = windows.first { $0.frame.contains(mouse) } ?? windows.first
+        target?.makeKeyAndOrderFront(nil)
+        if attempt < 4 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                self?.ensureOverlayFocus(attempt: attempt + 1)
+            }
+        }
+    }
+
+    /// 兜底: 没给"辅助功能/输入监控"权限时全局键盘监听不会回调, 这里直接查询 Esc 按键状态
+    private func startEscapeFallback() {
+        escapeTimer?.invalidate()
+        escapeTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.shown == .overlay else { return }
+                guard Date().timeIntervalSince(self.overlayStart) > 0.3 else { return }
+                if CGEventSource.keyState(.combinedSessionState, key: 53) {
+                    NSLog("AS overlay: Esc detected by key-state fallback")
+                    self.dismissOverlay()
+                }
+            }
+        }
     }
 
     private func cursorMoved() {
@@ -337,6 +392,8 @@ final class DisplayController: ObservableObject {
     private func removeMonitors() {
         monitors.forEach { NSEvent.removeMonitor($0) }
         monitors = []
+        escapeTimer?.invalidate()
+        escapeTimer = nil
     }
 }
 

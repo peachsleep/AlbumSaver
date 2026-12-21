@@ -7,6 +7,25 @@ struct TrackInfo: Equatable {
     var albumKey: String { "\(artist)|\(album)" }
 }
 
+/// 串行执行 AppleScript。NSAppleScript 不是线程安全的, 之前轮询/控制/取封面在多个后台线程同时执行可能互相干扰或失效;
+/// 统一排到同一个串行队列, 执行完才回调, 这样调用方的"进行中"标志不会因为卡住而永远不清。
+final class AppleScriptRunner: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "local.albumsaver.applescript", qos: .userInitiated)
+
+    private static func execute(_ source: String) -> NSAppleEventDescriptor? {
+        var err: NSDictionary?
+        let r = NSAppleScript(source: source)?.executeAndReturnError(&err)
+        if let err { NSLog("AS AppleScript error: \(err)") }
+        return r
+    }
+
+    func run(_ source: String, completion: @escaping @Sendable (NSAppleEventDescriptor?) -> Void) {
+        queue.async {
+            completion(Self.execute(source))
+        }
+    }
+}
+
 @MainActor
 final class MusicBridge: ObservableObject {
     @Published var track: TrackInfo?
@@ -21,7 +40,8 @@ final class MusicBridge: ObservableObject {
     private(set) var basePosition: Double = 0
     private(set) var baseTime = Date()
     private var timer: Timer?
-    private var busy = false
+    private var pollInFlight = false
+    private let runner = AppleScriptRunner()
 
     var position: Double {
         playing ? basePosition + Date().timeIntervalSince(baseTime) : basePosition
@@ -64,17 +84,9 @@ final class MusicBridge: ObservableObject {
     end tell
     """
 
-    private nonisolated static func run(_ src: String) -> NSAppleEventDescriptor? {
-        var err: NSDictionary?
-        let r = NSAppleScript(source: src)?.executeAndReturnError(&err)
-        if let err { NSLog("AppleScript error: \(err)") }
-        return r
-    }
-
     func command(_ cmd: String) {
-        Task.detached {
-            _ = Self.run("if application \"Music\" is running then tell application \"Music\" to \(cmd)")
-            await MainActor.run { self.poll() }
+        runner.run("if application \"Music\" is running then tell application \"Music\" to \(cmd)") { [weak self] _ in
+            Task { @MainActor in self?.poll() }
         }
     }
     func next() { command("next track") }
@@ -89,22 +101,22 @@ final class MusicBridge: ObservableObject {
     }
     func setVolume(_ v: Double) {
         volume = v
-        Task.detached {
-            _ = Self.run("set volume output volume \(Int(v))")
-        }
+        runner.run("set volume output volume \(Int(v))") { _ in }
     }
 
     func poll() {
-        guard !busy else { return }
-        busy = true
-        Task.detached {
-            let d = Self.run(Self.infoScript)
-            await MainActor.run { self.apply(d) }
+        guard !pollInFlight else { return }
+        pollInFlight = true
+        runner.run(Self.infoScript) { [weak self] d in
+            Task { @MainActor in
+                guard let self else { return }
+                self.pollInFlight = false
+                self.apply(d)
+            }
         }
     }
 
     private func apply(_ d: NSAppleEventDescriptor?) {
-        busy = false
         guard let d, d.numberOfItems >= 1, let pstate = d.atIndex(1)?.stringValue else { return }
         let running = pstate != "off"
         if musicRunning != running { musicRunning = running }
@@ -126,16 +138,16 @@ final class MusicBridge: ObservableObject {
     private func fetchArtwork(for key: String) {
         fetchingKey = key
         attempts[key, default: 0] += 1
-        Task.detached {
-            let d = Self.run(Self.artScript)
+        runner.run(Self.artScript) { [weak self] d in
             var gotKey = "", img: NSImage?
             if let d, d.numberOfItems >= 3 {
                 gotKey = "\(d.atIndex(1)?.stringValue ?? "")|\(d.atIndex(2)?.stringValue ?? "")"
                 if let data = d.atIndex(3)?.data, !data.isEmpty { img = NSImage(data: data) }
             }
-            await MainActor.run {
-                self.fetchingKey = ""
-                // 只接受与请求专辑一致的封面;失败或已切歌则下一次轮询自动重试
+            Task { @MainActor in
+                guard let self else { return }
+                if self.fetchingKey == key { self.fetchingKey = "" }
+                // 只接受与请求专辑一致的封面; 失败或已切歌则下一次轮询自动重试
                 if gotKey == key, let img {
                     self.artwork = img
                     self.artworkKey = key

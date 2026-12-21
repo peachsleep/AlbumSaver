@@ -2,7 +2,8 @@ import SwiftUI
 import AppKit
 
 /// 菜单栏背景由系统用桌面壁纸绘制。这里把系统壁纸换成与当前画面同色的渐变图, 菜单栏就会跟着变色。
-/// 原壁纸地址保存在 UserDefaults, 关闭或退出时还原(崩溃后下次启动也会还原)。
+/// 原壁纸配置在替换前整份备份到 wallpaper-backup/Index.plist, 关闭或退出时还原。
+/// 只有当前壁纸仍是我们的图时才还原备份, 避免把用户后来自己改的壁纸覆盖掉。
 @MainActor
 final class MenuBarTint {
     private let key = "originalWallpapers"
@@ -10,40 +11,76 @@ final class MenuBarTint {
     private var counter = 0
     private(set) var active = false
 
-    private func screenId(_ s: NSScreen) -> String { s.localizedName }
-
     // 整份系统壁纸配置的备份(任何类型的壁纸都能原样还原)
     private let indexURL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/com.apple.wallpaper/Store/Index.plist")
     private let backupURL = Dirs.make(.applicationSupportDirectory, "wallpaper-backup").appendingPathComponent("Index.plist")
 
-    /// 解析 Index.plist: 当前桌面是否正在使用我们生成的渐变图(只看当前选中的壁纸, 不看文件里的残留字符串)
-    func currentIsTinted() -> Bool {
+    private static let tintMarker = "AlbumSaver/menubar"
+
+    private func readIndex() -> [String: Any]? {
         guard let data = try? Data(contentsOf: indexURL),
-              let d = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-              let displays = d["Displays"] as? [String: Any] else { return false }
-        for (_, v) in displays {
-            guard let disp = v as? [String: Any], let desk = disp["Desktop"] as? [String: Any],
-                  let content = desk["Content"] as? [String: Any], let choices = content["Choices"] as? [[String: Any]] else { continue }
-            for c in choices {
-                for f in (c["Files"] as? [[String: Any]]) ?? [] {
-                    if let r = f["relative"] as? String, r.contains("AlbumSaver/menubar") { return true }
-                }
-            }
-        }
+              let d = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { return nil }
+        return d
+    }
+
+    /// 递归查找 plist 中是否还有指向我们生成图片的引用。
+    /// 注意不能只看顶层 Displays: 实际生效的壁纸可能在 Spaces/<uuid>/Displays/... 下, 漏掉会误判成"没换过",
+    /// 进而把已经被替换的配置当成原壁纸覆盖进备份。
+    private static func containsTint(_ any: Any) -> Bool {
+        if let s = any as? String { return s.contains(tintMarker) }
+        if let arr = any as? [Any] { return arr.contains { containsTint($0) } }
+        if let dict = any as? [String: Any] { return dict.values.contains { containsTint($0) } }
         return false
     }
 
-    /// 当前壁纸不是我们换上的时, 才备份(这样用户重新选了壁纸也会被记录)
+    /// 可用作备份/还原的配置: 结构完整且不含我们的染色图引用
+    private static func isUsableIndex(_ data: Data) -> Bool {
+        guard let d = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { return false }
+        guard d["Displays"] != nil || d["Spaces"] != nil || d["AllSpacesAndDisplays"] != nil else { return false }
+        return !containsTint(d)
+    }
+
+    /// 当前桌面(任意位置)是否正在使用我们生成的渐变图
+    func currentIsTinted() -> Bool {
+        guard let d = readIndex() else { return false }
+        return Self.containsTint(d)
+    }
+
+    /// 当前壁纸配置仍引用着的 tint 文件名, 清理缓存时不能删这些文件
+    private func referencedTintFiles() -> Set<String> {
+        guard let d = readIndex() else { return [] }
+        var names = Set<String>()
+        func walk(_ any: Any) {
+            if let s = any as? String {
+                if s.contains(Self.tintMarker), let n = s.split(separator: "/").last { names.insert(String(n)) }
+            } else if let a = any as? [Any] {
+                a.forEach(walk)
+            } else if let dict = any as? [String: Any] {
+                dict.values.forEach(walk)
+            }
+        }
+        walk(d)
+        return names
+    }
+
+    /// 当前壁纸不是我们换上的时, 备份最新配置(每次都刷新, 避免备份过期)
     private func backupIndexIfNeeded() {
-        guard !currentIsTinted(), let data = try? Data(contentsOf: indexURL) else { return }
-        do { try data.write(to: backupURL); NSLog("AS tint backed up Index.plist (\(data.count) bytes)") }
-        catch { NSLog("AS tint backup error: \(error)") }
+        guard !currentIsTinted(), let data = try? Data(contentsOf: indexURL), Self.isUsableIndex(data) else { return }
+        do {
+            try data.write(to: backupURL, options: .atomic)
+            NSLog("AS tint backed up Index.plist (\(data.count) bytes)")
+        } catch { NSLog("AS tint backup error: \(error)") }
     }
 
     private func restoreIndexFromBackup() -> Bool {
         guard let data = try? Data(contentsOf: backupURL) else { return false }
-        do { try data.write(to: indexURL) } catch { NSLog("AS tint index restore error: \(error)"); return false }
+        // 备份本身若已包含染色图引用, 还原它没有意义且会继续留着坏配置
+        guard Self.isUsableIndex(data) else {
+            NSLog("AS tint: backup contains tinted state, refuse to restore")
+            return false
+        }
+        do { try data.write(to: indexURL, options: .atomic) } catch { NSLog("AS tint index restore error: \(error)"); return false }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
         p.arguments = ["WallpaperAgent"]
@@ -56,47 +93,32 @@ final class MenuBarTint {
     func adoptExisting() { active = true; NSLog("AS tint adopted existing") }
 
     func restoreIfNeeded() {
-        if restoreIndexFromBackup() {
+        // 当前壁纸已经不是我们的图(用户自己换了壁纸, 或已经还原过): 不动它, 只丢弃过期备份
+        guard currentIsTinted() else {
+            try? FileManager.default.removeItem(at: backupURL)
             UserDefaults.standard.removeObject(forKey: key)
             active = false
             return
         }
-        // 没有可靠备份: 不动壁纸(旧版本记录的原壁纸地址不可信)
-        UserDefaults.standard.removeObject(forKey: key)
-        active = false
-        NSLog("AS tint: no backup, wallpaper left untouched")
-        return
-        guard let saved = UserDefaults.standard.dictionary(forKey: key) as? [String: String] else { return }
-        for s in NSScreen.screens {
-            if let str = saved[screenId(s)], let url = URL(string: str) {
-                do { try NSWorkspace.shared.setDesktopImageURL(url, for: s, options: [:]) }
-                catch { NSLog("AS tint restore error: \(error)") }
-            }
+        // 没有可靠备份就不动壁纸, 避免把系统配置写坏
+        guard restoreIndexFromBackup() else {
+            UserDefaults.standard.removeObject(forKey: key)
+            active = false
+            NSLog("AS tint: no valid backup, wallpaper left untouched")
+            return
         }
         UserDefaults.standard.removeObject(forKey: key)
         active = false
-        NSLog("AS tint restored")
-    }
-
-    private func saveOriginals() {
-        var saved = (UserDefaults.standard.dictionary(forKey: key) as? [String: String]) ?? [:]
-        for s in NSScreen.screens {
-            guard saved[screenId(s)] == nil, let u = NSWorkspace.shared.desktopImageURL(for: s),
-                  !u.path.hasPrefix(dir.path) else { continue }
-            saved[screenId(s)] = u.absoluteString
-        }
-        UserDefaults.standard.set(saved, forKey: key)
     }
 
     /// 用给定的 3x3 颜色渲染与画面一致的暗色渐变并设为壁纸
     func apply(colors: [Color], darken: Double) {
         backupIndexIfNeeded()
-        // 没有备份就不替换壁纸, 避免之后无法还原
-        guard FileManager.default.fileExists(atPath: backupURL.path) else {
-            NSLog("AS tint: no wallpaper backup; not replacing")
+        // 没有可用的(未染色)备份就不替换壁纸, 避免之后无法还原
+        guard let backupData = try? Data(contentsOf: backupURL), Self.isUsableIndex(backupData) else {
+            NSLog("AS tint: no usable wallpaper backup; not replacing")
             return
         }
-        saveOriginals()
         for s in NSScreen.screens {
             let size = CGSize(width: 480, height: 300)
             let view = ZStack {
@@ -123,8 +145,12 @@ final class MenuBarTint {
                 NSLog("AS tint applied \(f.lastPathComponent) back=\(NSWorkspace.shared.desktopImageURL(for: s)?.lastPathComponent ?? "nil")")
             } catch { NSLog("AS tint set error: \(error)") }
         }
-        // 清理旧文件
+        // 清理旧文件(保留最近 3 个, 且绝不删除仍被系统壁纸配置引用的文件)
+        let referenced = referencedTintFiles()
         let fs = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-        for u in fs.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }).dropFirst(3) { try? FileManager.default.removeItem(at: u) }
+        for u in fs.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }).dropFirst(3)
+        where !referenced.contains(u.lastPathComponent) {
+            try? FileManager.default.removeItem(at: u)
+        }
     }
 }
