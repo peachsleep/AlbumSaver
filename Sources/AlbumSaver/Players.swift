@@ -207,23 +207,38 @@ enum PlayerScripts {
 }
 
 enum MediaRemoteAdapter {
-    /// 在后台队列调用: 通过系统 MediaRemote 按 bundle id 查询指定平台
+    /// 在后台队列调用: 通过系统 perl helper 读取 MediaRemote 指定平台的正在播放信息;
+    /// helper 不可用时退回进程内直接查询(仅旧版 macOS 有效)。
     static func probe(_ platform: MusicPlatform) -> PlatformSnapshot {
         var snap = PlatformSnapshot(running: true, capturedAt: Date())
+        if let r = MediaRemoteHelper.shared.query(bundleID: platform.bundleID, includeArtwork: false),
+           r.hasInfo {
+            return apply(r, platform: platform) ?? snap
+        }
         guard ASMediaRemote.isAvailable,
               let r = ASMediaRemote.query(bundleID: platform.bundleID, timeout: 0.9, includeArtwork: false),
               r.hasInfo,
               let rawTitle = r.title else { return snap }
         let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return snap }
-        let duration = max(0, r.duration)
-        let artist = (r.artist ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let album = (r.album ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        snap.track = TrackInfo(name: title, artist: artist, album: album, duration: duration)
+        snap.track = TrackInfo(name: title,
+                               artist: (r.artist ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                               album: (r.album ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                               duration: max(0, r.duration))
         snap.playing = r.playing
         snap.position = max(0, r.elapsedTime)
         snap.uniqueID = r.trackIdentifier
         snap.capturedAt = Date()
+        return snap
+    }
+
+    private static func apply(_ r: RemoteNowPlaying, platform: MusicPlatform) -> PlatformSnapshot? {
+        guard r.hasInfo, !r.title.isEmpty else { return nil }
+        var snap = PlatformSnapshot(running: true, capturedAt: Date())
+        snap.track = TrackInfo(name: r.title, artist: r.artist, album: r.album, duration: r.duration)
+        snap.playing = r.playing
+        snap.position = r.elapsedTime
+        snap.uniqueID = r.trackIdentifier
         return snap
     }
 }

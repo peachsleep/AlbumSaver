@@ -43,6 +43,12 @@ final class MiniPlayerController {
     /// 原桌面控制条位置(用于点击操作后滑回原位)
     private var originFrame: CGRect = .zero
 
+    /// 预创建迷你条面板(不显示), 避免暂停那一刻才创建 NSHostingView 造成掉帧
+    func warm(music: MusicBridge) {
+        self.music = music
+        if panel == nil { _ = ensurePanel(music: music) }
+    }
+
     func show(music: MusicBridge, from: CGRect?, screen: NSScreen? = nil, onAction: @escaping (MiniPlaybackAction) -> Void) {
         self.music = music
         self.onAction = onAction
@@ -96,8 +102,9 @@ final class MiniPlayerController {
         onAction = nil
     }
 
-    private func ensurePanel(music: MusicBridge) {
-        guard panel == nil else { return }
+    @discardableResult
+    private func ensurePanel(music: MusicBridge) -> NSPanel {
+        if let panel { return panel }
         let p = NSPanel(contentRect: restFrame, styleMask: [.borderless, .nonactivatingPanel],
                         backing: .buffered, defer: false)
         p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 6)
@@ -112,6 +119,7 @@ final class MiniPlayerController {
         host.frame = CGRect(origin: .zero, size: collapsedSize)
         p.contentView = host
         panel = p
+        return p
     }
 
     private func ensureCardPanel() -> NSPanel {

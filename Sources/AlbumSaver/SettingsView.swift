@@ -9,6 +9,8 @@ struct SettingsView: View {
     @State private var loginItem = SMAppService.mainApp.status == .enabled
     @State private var loginNote = ""
     @AppStorage(LyricsSettings.allowUnofficialKey) private var allowUnofficialLyrics = false
+    @AppStorage(Appearance.wallBrightnessKey) private var wallBrightness = Appearance.defaultWallBrightness
+    @AppStorage(Appearance.musicBrightnessKey) private var musicBrightness = Appearance.defaultMusicBrightness
     @ObservedObject private var platformSettings = PlatformSettings.shared
 
     var body: some View {
@@ -42,6 +44,26 @@ struct SettingsView: View {
                 Picker("", selection: Binding(get: { display.mode }, set: { display.modeRaw = $0.rawValue; display.modeChanged() })) {
                     ForEach(DisplayMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.radioGroup).labelsHidden().frame(maxWidth: .infinity, alignment: .leading).padding(6)
+            }
+
+            GroupBox("亮度") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("当作壁纸时的专辑墙")
+                        Spacer()
+                        Text("\(Int(wallBrightness))%").monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    Slider(value: $wallBrightness, in: 15...100, step: 1)
+                    HStack {
+                        Text("音乐播放画面")
+                        Spacer()
+                        Text("\(Int(musicBrightness))%").monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    Slider(value: $musicBrightness, in: 15...100, step: 1)
+                    Text("调整整体明暗；桌面层的顶部、底部渐变仍会保留。")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
             }
 
             GroupBox("屏保与菜单栏") {

@@ -11,13 +11,18 @@ struct RootView: View {
         // 全屏盖住时即使暂停也保留正在播放画面(带进度条/播放控制), 方便直接在全屏里恢复播放
         let showNow = music.musicRunning && music.track != nil && (music.playing || style == .overlay)
         ZStack {
+            // 封面墙常驻在播放画面下方(Opacity 0): 暂停/恢复时只做 GPU 透明度交叉淡化,
+            // 不再临时创建封面墙视图和上百个图层, 避免暂停瞬间掉帧
+            if music.ready {
+                CoverWallView(wall: wall, style: style, insets: surface.insets)
+                    .opacity(showNow ? 0 : 1)
+                    .allowsHitTesting(!showNow)
+            } else if !showNow {
+                Color.black
+            }
             if showNow {
                 NowPlayingView(m: model, music: music, showControls: surface.showControls, style: style,
                                insets: surface.insets, onControlsFrame: surface.onControlsFrame).transition(.opacity)
-            } else if music.ready {
-                CoverWallView(wall: wall, style: style, insets: surface.insets).transition(.opacity)
-            } else {
-                Color.black
             }
         }
         .animation(.easeInOut(duration: 1.5), value: showNow)

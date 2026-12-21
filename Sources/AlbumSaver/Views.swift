@@ -198,13 +198,15 @@ struct NowPlayingView: View {
     var style: ViewStyle = .window
     var insets = EdgeInsets()
     var onControlsFrame: ((CGRect?) -> Void)? = nil
+    @AppStorage(Appearance.musicBrightnessKey) private var musicBrightness = Appearance.defaultMusicBrightness
 
     var body: some View {
         let desk = style == .desktop
+        let brightnessDim = (1 - min(1, max(0, musicBrightness / 100))) * (desk ? 1.0 : 0.6)
         ZStack {
             MeshBackground(colors: m.colors)
-            Color.black.opacity((desk ? 0.42 : 0.25) + m.fade)
-                .animation(.linear(duration: 0.25), value: m.fade)
+            Color.black.opacity(brightnessDim + m.fade)
+                .animation(.linear(duration: 0.25), value: brightnessDim + m.fade)
             GeometryReader { geo in
                 // 以整个屏幕/窗口为准: 设计稿 1440x900 整体缩放, 内容组放在正中
                 let sc = max(0.3, min(1.0, min(geo.size.width / 1440, geo.size.height / 900))) * 0.82

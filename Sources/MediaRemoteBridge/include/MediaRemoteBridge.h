@@ -18,6 +18,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 面向 QQ 音乐 / 网易云音乐等不提供 AppleScript 接口的播放器。
 /// 所有方法都可以在后台线程调用; 查询/发送都会有内部超时, 不会无限阻塞。
+/// 注: macOS 15.4 起读取正在播放信息需通过 MediaRemoteHelper(系统 perl 进程), 这里保留发送控制命令与旧系统回退查询。
 @interface ASMediaRemote : NSObject
 
 @property (class, nonatomic, readonly, getter=isAvailable) BOOL available;
@@ -34,9 +35,6 @@ NS_ASSUME_NONNULL_BEGIN
 + (BOOL)nextTrackForBundleIdentifier:(NSString *)bundleIdentifier NS_SWIFT_NAME(nextTrack(bundleID:));
 + (BOOL)previousTrackForBundleIdentifier:(NSString *)bundleIdentifier NS_SWIFT_NAME(previousTrack(bundleID:));
 + (BOOL)seekForBundleIdentifier:(NSString *)bundleIdentifier toTime:(NSTimeInterval)time NS_SWIFT_NAME(seek(bundleID:toTime:));
-
-/// 注册系统 Now Playing 变更通知(通过 NSNotificationCenter 的 kMRMediaRemote...DidChangeNotification 派发)
-+ (void)registerForNowPlayingNotifications;
 
 @end
 

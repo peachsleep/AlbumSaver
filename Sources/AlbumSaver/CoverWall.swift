@@ -33,7 +33,7 @@ final class WallModel: ObservableObject {
         loadTask = Task { [weak self] in
             guard let self else { return }
             // 先看磁盘里已有的缩略图
-            let quick = await lib.loadQuick(limit: 48)
+            let quick = await lib.loadQuick(limit: 96)
             if Task.isCancelled || self.loadGeneration != gen { return }
             if !quick.isEmpty {
                 // 封面墙一旦显示出来就不再自动替换: 先在后台把剩余封面写入磁盘缓存(下次刷新/启动可用), 不回写当前显示
@@ -81,6 +81,13 @@ struct CoverWallView: View {
     @ObservedObject var wall: WallModel
     var style: ViewStyle = .window
     var insets = EdgeInsets()
+    @AppStorage(Appearance.wallBrightnessKey) private var wallBrightness = Appearance.defaultWallBrightness
+
+    /// 桌面壁纸模式用设置里的亮度(默认 50% 对应原来的 0.5 压暗); 窗口/全屏保持较轻压暗
+    private var dimOpacity: Double {
+        let b = min(1, max(0, wallBrightness / 100))
+        return (1 - b) * (style == .desktop ? 1.0 : 0.36)
+    }
 
     static func coprimeStride(_ n: Int) -> Int {
         func gcd(_ a: Int, _ b: Int) -> Int { b == 0 ? a : gcd(b, a % b) }
@@ -96,7 +103,7 @@ struct CoverWallView: View {
                 Text(wall.loading ? "正在加载封面…" : "没有可用封面").foregroundStyle(.white.opacity(0.5))
             } else {
                 ScrollingCoverWall(covers: wall.covers)
-                    .overlay(Color.black.opacity(style == .desktop ? 0.5 : 0.18))
+                    .overlay(Color.black.opacity(dimOpacity).animation(.easeInOut(duration: 0.25), value: dimOpacity))
             }
         }
         .overlay { if style == .desktop { DesktopScrim(insets: insets) } }
@@ -185,10 +192,15 @@ final class CoverWallNSView: NSView {
             let strip = CALayer()
             strip.anchorPoint = .zero
             strip.bounds = CGRect(x: 0, y: 0, width: loopW * 2, height: tile)
-            strip.position = CGPoint(x: 0, y: size.height - CGFloat(r + 1) * tile)
+            // 偶数行从 0 向左滚; 奇数行整条先放到 -loopW 再向右滚, 这样任何时刻两侧都有内容,
+            // 循环回到起点时图案完全重合, 不会出现"滚完变空再突然跳出来"的情况
+            let movingRight = r % 2 == 1
+            strip.position = CGPoint(x: movingRight ? -loopW : 0, y: size.height - CGFloat(r + 1) * tile)
             for k in 0..<(perRow * 2) {
                 let kk = k % perRow
-                let idx = ((r * 7 + kk) * stride + r * 3) % n
+                // 每行取连续且互不重复的封面(按与总数互质的步长散布), 上下行不重复
+                // 且每行第二圈与第一圈完全相同, 保证平移循环无缝衔接
+                let idx = ((r * perRow + kk) * stride) % n
                 guard let cg = cgImages[idx] else { continue }
                 let img = CALayer()
                 img.contents = cg
@@ -203,7 +215,7 @@ final class CoverWallNSView: NSView {
             guard speed > 0 else { continue }
             let anim = CABasicAnimation(keyPath: "transform.translation.x")
             anim.fromValue = 0
-            anim.toValue = r % 2 == 0 ? -loopW : loopW
+            anim.toValue = movingRight ? loopW : -loopW
             anim.duration = Double(loopW) / speed
             anim.repeatCount = .infinity
             anim.timingFunction = CAMediaTimingFunction(name: .linear)

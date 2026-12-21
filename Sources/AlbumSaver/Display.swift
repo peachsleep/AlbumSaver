@@ -120,7 +120,6 @@ final class DisplayController: ObservableObject {
     /// 当前窗口实际呈现的类型(用于桌面层↔全屏盖住时原地复用窗口, 不重建封面墙)
     private var windowKind = Shown.none
     private var windows: [DisplayWindow] = []
-    private var strips: [NSWindow] = []
     private weak var core: Core?
     private var bag = Set<AnyCancellable>()
     private var wasPlaying = false
@@ -204,6 +203,7 @@ final class DisplayController: ObservableObject {
     }
 
     private func finishShutdown() {
+        MediaRemoteHelper.shared.shutdown()
         let completions = shutdownCompletions
         shutdownCompletions = []
         completions.forEach { $0() }
@@ -254,6 +254,8 @@ final class DisplayController: ObservableObject {
         let m = core.model.music
         let playing = m.playing, running = m.musicRunning
         defer { wasPlaying = playing }
+        // 播放期间预先创建迷你条面板, 暂停时直接淡入/滑动, 不再临时创建 SwiftUI 视图导致卡顿
+        if playing { mini.warm(music: m) }
         if shown == .overlay {
             if !playing && mode == .overlay { dismissed = false }
             return   // 全屏盖住期间只由用户操作退出
@@ -360,8 +362,6 @@ final class DisplayController: ObservableObject {
         windows = []
         windowKind = .none
         controls.detach()
-        strips.forEach { $0.orderOut(nil) }
-        strips = []
         guard !old.isEmpty else { return }
         NSAnimationContext.runAnimationGroup({ c in c.duration = duration; old.forEach { $0.animator().alphaValue = 0 } },
                                              completionHandler: { old.forEach { $0.orderOut(nil) } })
@@ -481,7 +481,7 @@ final class DisplayController: ObservableObject {
             controls.onFullscreen = { [weak self] in self?.showOverlayNow() }
             if let s = NSScreen.main ?? NSScreen.screens.first { controls.attach(core: core, screen: s) }
         }
-        NSLog("AS display show \(kind) windows=\(windows.count) strips=\(strips.count) level=\(lvl.rawValue) frames=\(windows.map { $0.window.frame }) screens=\(NSScreen.screens.map { $0.frame })")
+        NSLog("AS display show \(kind) windows=\(windows.count) level=\(lvl.rawValue) frames=\(windows.map { $0.window.frame }) screens=\(NSScreen.screens.map { $0.frame })")
         if kind == .overlay { beginOverlay() }
     }
 
@@ -598,19 +598,6 @@ struct DisplayRootView: View {
                 OverlayCloseButton(state: overlayUI, action: onClose)
             }
         }
-    }
-}
-
-struct MenuBarStrip: View {
-    @ObservedObject var model: Model
-    var body: some View {
-        let c = model.colors.count == 9 ? model.colors : Array(repeating: Color(white: 0.1), count: 9)
-        ZStack {
-            LinearGradient(colors: [c[0], c[1], c[2]], startPoint: .leading, endPoint: .trailing)
-            Color.black.opacity(0.4)
-        }
-        .opacity(0.62)
-        .animation(.easeInOut(duration: 3), value: model.colors)
     }
 }
 

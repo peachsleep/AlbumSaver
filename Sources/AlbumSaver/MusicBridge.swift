@@ -51,19 +51,8 @@ final class MusicBridge: ObservableObject {
     }
 
     func start() {
-        if ASMediaRemote.isAvailable {
-            ASMediaRemote.registerForNowPlayingNotifications()
-        }
-        let center = NotificationCenter.default
-        for name in ["kMRMediaRemoteNowPlayingInfoDidChangeNotification",
-                     "kMRMediaRemoteNowPlayingApplicationDidChangeNotification",
-                     "kMRMediaRemoteNowPlayingApplicationIsPlayingDidChangeNotification",
-                     "kMRMediaRemoteNowPlayingPlaybackQueueDidChangeNotification"] {
-            observers.append(center.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.requestPoll(delay: 0.12) }
-            })
-        }
-        observers.append(DistributedNotificationCenter.default().addObserver(
+        let center = DistributedNotificationCenter.default()
+        observers.append(center.addObserver(
             forName: .init("com.apple.Music.playerInfo"), object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.requestPoll(delay: 0.12) }
             })
@@ -238,7 +227,10 @@ final class MusicBridge: ObservableObject {
         var pos = max(0, s.position + dt)
         if newTrack.duration > 0 { pos = min(pos, newTrack.duration) }
 
-        if activePlatform != p { activePlatform = p }
+        if activePlatform != p {
+            activePlatform = p
+            NSLog("AS active platform \(p.rawValue) track=\(newTrack.name)")
+        }
         if musicRunning != true { musicRunning = true }
         if playing != newPlaying { playing = newPlaying }
         if track != newTrack { track = newTrack }
@@ -352,12 +344,11 @@ final class MusicBridge: ObservableObject {
             mediaQueue.async {
                 var image: NSImage?
                 if let data = snapshot.artworkData, let img = NSImage(data: data) { image = img }
-                if image == nil,
-                   let r = ASMediaRemote.query(bundleID: bundle, timeout: 1.2, includeArtwork: true),
+                if image == nil, let r = MediaRemoteHelper.shared.query(bundleID: bundle, includeArtwork: true),
                    r.hasInfo, let data = r.artworkData, !data.isEmpty,
-                   (r.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == track.name,
-                   (r.artist ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == track.artist,
-                   (r.album ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == track.album,
+                   r.title == track.name,
+                   (track.artist.isEmpty || r.artist == track.artist),
+                   (snapshot.uniqueID == nil || snapshot.uniqueID!.isEmpty || r.trackIdentifier == snapshot.uniqueID || r.trackIdentifier.isEmpty),
                    let img = NSImage(data: data) {
                     image = img
                 }

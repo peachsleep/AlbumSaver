@@ -9,7 +9,6 @@ typedef id (*Msg3)(id, SEL, id, id, id);
 typedef void (*ReqInfoFn)(id, SEL, dispatch_queue_t, void (^)(id _Nullable, id _Nullable));
 typedef void (*ReqPlayingFn)(id, SEL, dispatch_queue_t, void (^)(BOOL, id _Nullable));
 typedef BOOL (*SendToAppFn)(unsigned int, id _Nullable, id _Nullable, id _Nullable, unsigned int, dispatch_queue_t, void (^)(unsigned int, id _Nullable));
-typedef void (*RegisterNotificationsFn)(dispatch_queue_t);
 
 static dispatch_once_t gOnce;
 static void *gHandle = NULL;
@@ -18,7 +17,6 @@ static Class gPlayerClass = Nil;
 static Class gPlayerPathClass = Nil;
 static Class gRequestClass = Nil;
 static SendToAppFn gSendToApp = NULL;
-static RegisterNotificationsFn gRegisterNotifications = NULL;
 static dispatch_queue_t gCallbackQueue = NULL;
 
 static void ensureLoaded(void) {
@@ -31,7 +29,6 @@ static void ensureLoaded(void) {
         gPlayerPathClass = NSClassFromString(@"MRPlayerPath");
         gRequestClass = NSClassFromString(@"MRNowPlayingRequest");
         gSendToApp = (SendToAppFn)dlsym(gHandle, "MRMediaRemoteSendCommandToApp");
-        gRegisterNotifications = (RegisterNotificationsFn)dlsym(gHandle, "MRMediaRemoteRegisterForNowPlayingNotifications");
     });
 }
 
@@ -54,7 +51,6 @@ static id makeRequest(NSString *bundleIdentifier) {
 @property (nonatomic, strong) ASMediaRemoteResult *result;
 @property (nonatomic, strong) dispatch_semaphore_t sem;
 @property (nonatomic, assign) int pending;
-@property (nonatomic, assign) BOOL writing;
 @property (nonatomic, assign) BOOL hasTimestamp;
 @property (nonatomic, assign) double timestamp;
 @end
@@ -95,9 +91,6 @@ static NSString *stringValue(id _Nullable v) {
     ctx.sem = dispatch_semaphore_create(0);
     ctx.pending = includeArtwork ? 3 : 2;
 
-    __weak ASMediaRemoteResult *weakResult = nil;
-    (void)weakResult;
-
     ((ReqInfoFn)objc_msgSend)(request, sel_registerName("requestNowPlayingInfoOnQueue:completion:"), gCallbackQueue, ^(id info, id err) {
         if ([info isKindOfClass:[NSDictionary class]]) {
             NSDictionary *d = (NSDictionary *)info;
@@ -127,7 +120,7 @@ static NSString *stringValue(id _Nullable v) {
                 }
             }
         }
-        @synchronized (ctx) { ctx.pending -= 1; ctx.writing = NO; }
+        @synchronized (ctx) { ctx.pending -= 1; }
         dispatch_semaphore_signal(ctx.sem);
     });
 
@@ -241,11 +234,6 @@ static BOOL sendCommand(unsigned int command, NSString *bundleIdentifier, NSDict
 + (BOOL)seekForBundleIdentifier:(NSString *)bundleIdentifier toTime:(NSTimeInterval)time {
     NSDictionary *options = @{ @"kMRMediaRemoteOptionPlaybackPosition": @(MAX(0, time)) };
     return sendCommand(24, bundleIdentifier, options, 1.0);
-}
-
-+ (void)registerForNowPlayingNotifications {
-    ensureLoaded();
-    if (gRegisterNotifications) gRegisterNotifications(dispatch_get_main_queue());
 }
 
 @end
