@@ -414,8 +414,11 @@ final class DisplayController: ObservableObject {
     private func show(_ kind: Shown) {
         guard let core, kind != .none, shown != kind else { return }
 
-        // 桌面层与全屏盖住之间切换时复用现有窗口, 封面墙不重建也不重新开始滚动
-        if !windows.isEmpty, windowKind != .none, windowKind != kind {
+        // 只有两边都显示封面墙(未运行/无曲目)时才原地复用窗口, 让封面墙不重建也不重新开始滚动;
+        // 播放音乐时仍走下面的重建+淡入淡出过渡, 保留全屏进出的渐隐渐显效果
+        let m = core.model.music
+        let bothCoverWall = !(m.musicRunning && m.track != nil)
+        if !windows.isEmpty, windowKind != .none, windowKind != kind, bothCoverWall {
             let toOverlay = kind == .overlay
             if windowKind == .overlay { endOverlaySession() } else { removeMonitors() }
             shown = kind

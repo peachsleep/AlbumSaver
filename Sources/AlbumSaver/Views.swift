@@ -22,6 +22,7 @@ final class Model: ObservableObject {
     @Published var fade = 0.0   // 0=正常，1=曲末收敛
     private var hasShownFirst = false
     private var lyricsKey = ""
+    private var lyricsTask: Task<Void, Never>?
     private var colorKey = ""
     private var tick: Timer?
 
@@ -44,8 +45,10 @@ final class Model: ObservableObject {
         if let t = music.track, t.key != lyricsKey {
             lyricsKey = t.key
             lyrics = []; currentIndex = 0
-            Task { let l = await lyricsService.lyrics(for: t)
-                if self.lyricsKey == t.key { withAnimation { self.lyrics = l } } }
+            lyricsTask?.cancel()
+            lyricsTask = Task { let l = await lyricsService.lyrics(for: t)
+                guard !Task.isCancelled, self.lyricsKey == t.key else { return }
+                withAnimation { self.lyrics = l } }
         }
         let pos = music.position + 0.15
         var idx = 0

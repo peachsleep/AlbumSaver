@@ -39,11 +39,12 @@ protocol LyricsSource: Sendable {
 }
 
 enum LyricsHTTP {
-    static func getJSON(_ url: URL, headers: [String: String] = [:]) async -> Any? {
-        var req = URLRequest(url: url, timeoutInterval: 8)
+    static func getJSON(_ url: URL, headers: [String: String] = [:], timeout: TimeInterval = 12) async -> Any? {
+        var req = URLRequest(url: url, timeoutInterval: timeout)
         req.setValue("AlbumSaver/0.1 (personal use)", forHTTPHeaderField: "User-Agent")
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
-        guard let (d, _) = try? await URLSession.shared.data(for: req) else { return nil }
+        guard let (d, resp) = try? await URLSession.shared.data(for: req) else { return nil }
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) { return nil }
         return try? JSONSerialization.jsonObject(with: d)
     }
 }
@@ -65,24 +66,65 @@ enum LyricsMatch {
         if w.isEmpty { return true }
         return got.contains { let g = norm($0); return !g.isEmpty && (w.contains(g) || g.contains(w)) }
     }
+    /// 去掉歌名里的版本/合作标注, 作为接口查不到精确歌名时的兜底查询
+    static func cleanTitle(_ s: String) -> String {
+        var t = s.replacingOccurrences(of: #"[\(\[（【{].*?[\)\]）】}]"#, with: "", options: .regularExpression)
+        if let r = t.range(of: " - ") { t = String(t[..<r.lowerBound]) }
+        t = t.replacingOccurrences(of: #"(?i)\s+(feat\.?|ft\.?|featuring)\s+.*$"#, with: "", options: .regularExpression)
+        return t.trimmingCharacters(in: .whitespaces)
+    }
+    /// 多歌手时只取第一位, 用于兜底查询
+    static func primaryArtist(_ s: String) -> String {
+        let separators = [" & ", ", ", " feat. ", " ft. ", " featuring ", " with ", " / ", "、", " x "]
+        var t = s
+        for sep in separators {
+            if let r = t.range(of: sep, options: .caseInsensitive) { t = String(t[..<r.lowerBound]) }
+        }
+        return t.trimmingCharacters(in: .whitespaces)
+    }
 }
 
 /// LRCLIB 公开歌词接口
+/// 用 /api/get 精确获取(单条、响应小、快); 旧的 /api/search 对热门歌会返回几百 KB 的多条结果,
+/// 经常超过超时时间导致"有些歌没有歌词", 只作为最后兜底。
 struct LRCLIBSource: LyricsSource {
     let name = "LRCLIB"
+
+    private func get(track: String, artist: String, album: String?, duration: Double?) async -> [String: Any]? {
+        guard !track.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        var c = URLComponents(string: "https://lrclib.net/api/get")!
+        var items: [URLQueryItem] = [
+            .init(name: "track_name", value: track),
+            .init(name: "artist_name", value: artist)
+        ]
+        if let album, !album.isEmpty { items.append(.init(name: "album_name", value: album)) }
+        if let duration, duration > 0 { items.append(.init(name: "duration", value: String(Int(duration.rounded())))) }
+        c.queryItems = items
+        guard let url = c.url, let j = await LyricsHTTP.getJSON(url, timeout: 15) as? [String: Any] else { return nil }
+        return j
+    }
+
     func fetch(_ t: TrackInfo) async -> [(Double, String, String?)] {
-        var c = URLComponents(string: "https://lrclib.net/api/search")!
-        c.queryItems = [.init(name: "track_name", value: t.name), .init(name: "artist_name", value: t.artist)]
-        guard let url = c.url, let arr = await LyricsHTTP.getJSON(url) as? [[String: Any]] else { return [] }
-        let cands = arr.filter {
-            ($0["syncedLyrics"] as? String)?.isEmpty == false
-                && LyricsMatch.nameMatches($0["trackName"] as? String ?? "", t.name)
-                && LyricsMatch.artistMatches(t.artist, [$0["artistName"] as? String ?? ""])
+        let cleanName = LyricsMatch.cleanTitle(t.name)
+        let primary = LyricsMatch.primaryArtist(t.artist)
+        let attempts: [(String, String, String?, Double?)] = [
+            (t.name, t.artist, t.album, t.duration),
+            (t.name, t.artist, nil, t.duration),
+            (cleanName, primary, nil, t.duration),
+            (cleanName, primary, nil, nil)
+        ]
+        var seen = Set<String>()
+        for a in attempts {
+            if Task.isCancelled { break }
+            let key = "\(a.0)|\(a.1)|\(a.2 ?? "")|\(a.3.map { String(Int($0.rounded())) } ?? "")"
+            if !seen.insert(key).inserted { continue }
+            guard let j = await get(track: a.0, artist: a.1, album: a.2, duration: a.3) else { continue }
+            guard let lrc = j["syncedLyrics"] as? String, !lrc.isEmpty else { continue }
+            let parsed = LRC.parse(lrc)
+            if !parsed.isEmpty { return parsed.map { ($0.0, $0.1, nil) } }
         }
-        let best = cands.min { abs(($0["duration"] as? Double ?? 0) - t.duration) < abs(($1["duration"] as? Double ?? 0) - t.duration) }
-        guard let best, abs((best["duration"] as? Double ?? 0) - t.duration) < 5,
-              let lrc = best["syncedLyrics"] as? String else { return [] }
-        return LRC.parse(lrc).map { ($0.0, $0.1, nil) }
+        return []
     }
 }
 
@@ -153,6 +195,7 @@ actor LyricsService {
         for src in order {
             if Task.isCancelled { break }
             result = await src.fetch(t)
+            if Task.isCancelled { return [] }
             if !result.isEmpty { break }
         }
         if !result.isEmpty {
