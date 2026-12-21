@@ -15,8 +15,10 @@ struct RootView: View {
         ZStack {
             if showNow {
                 NowPlayingView(m: model, music: music, showControls: showControls, style: style, insets: insets, onControlsFrame: onControlsFrame).transition(.opacity)
-            } else {
+            } else if music.ready {
                 CoverWallView(wall: wall, style: style, insets: insets).transition(.opacity)
+            } else {
+                Color.black
             }
         }
         .animation(.easeInOut(duration: 1.5), value: showNow)

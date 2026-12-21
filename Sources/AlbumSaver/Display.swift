@@ -57,7 +57,7 @@ final class Core {
     func start() {
         guard !started else { return }
         started = true
-        model.start(); wall.reload()
+        model.start()
         display.start(core: self)
     }
 }

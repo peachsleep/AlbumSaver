@@ -31,6 +31,8 @@ final class MusicBridge: ObservableObject {
     @Published var track: TrackInfo?
     @Published var playing = false
     @Published var musicRunning = false
+    /// 第一次轮询完成前不要当成"没有播放"去显示封面墙(否则播放中启动也会先触发一次封面加载)
+    @Published var ready = false
     @Published var volume: Double = 50
     var adjustingVolume = false
     @Published var artwork: NSImage?
@@ -117,6 +119,7 @@ final class MusicBridge: ObservableObject {
     }
 
     private func apply(_ d: NSAppleEventDescriptor?) {
+        if !ready { ready = true }
         guard let d, d.numberOfItems >= 1, let pstate = d.atIndex(1)?.stringValue else { return }
         let running = pstate != "off"
         if musicRunning != running { musicRunning = running }

@@ -61,17 +61,15 @@ final class Model: ObservableObject {
 
 struct MeshBackground: View {
     let colors: [Color]
-    @State private var t: Double = 0
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30)) { tl in
-            let s = tl.date.timeIntervalSinceReferenceDate
-            let w = { (i: Double) in Float(sin(s * 0.2 + i) * 0.08) }
-            MeshGradient(width: 3, height: 3, points: [
-                [0, 0], [0.5 + w(1), 0], [1, 0],
-                [0, 0.5 + w(2)], [0.5 + w(3), 0.5 + w(4)], [1, 0.5 + w(5)],
-                [0, 1], [0.5 + w(6), 1], [1, 1]
-            ], colors: colors)
-        }
+        // 静态网格渐变: 不再用 TimelineView 让 9 个控制点持续抖动。
+        // 持续 30fps 重绘全屏金属渐变会常驻 80MB 左右 IOSurface 并持续占用 GPU/CPU;
+        // 颜色切换仍由 Model.update 里的 withAnimation 平滑过渡。
+        MeshGradient(width: 3, height: 3, points: [
+            [0, 0], [0.5, 0], [1, 0],
+            [0, 0.5], [0.5, 0.5], [1, 0.5],
+            [0, 1], [0.5, 1], [1, 1]
+        ], colors: colors)
         .ignoresSafeArea()
     }
 }

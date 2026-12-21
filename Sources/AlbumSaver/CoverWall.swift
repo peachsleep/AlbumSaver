@@ -7,6 +7,11 @@ final class WallModel: ObservableObject {
     @Published var loading = false
     private let lib = CoverLibrary()
 
+    func loadIfNeeded() {
+        guard covers.isEmpty, !loading else { return }
+        reload()
+    }
+
     func reload() {
         guard !loading else { return }
         loading = true
@@ -77,5 +82,7 @@ struct CoverWallView: View {
         }
         .overlay { if style == .desktop { DesktopScrim(insets: insets) } }
         .ignoresSafeArea()
+        // 真正显示封面墙时才加载封面(启动时不再预加载, 播放时也不占这份内存)
+        .onAppear { wall.loadIfNeeded() }
     }
 }

@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import ImageIO
 
 struct Cover: Identifiable, Equatable {
     let id: String
@@ -35,34 +36,49 @@ enum ImageTools {
         guard let out = ctx.makeImage() else { return nil }
         return NSBitmapImageRep(cgImage: out).representation(using: .jpeg, properties: [.compressionFactor: 0.88])
     }
+
+    /// 用 ImageIO 直接读缩略图, 避免把磁盘上的 600/1000px 大图整张解码进内存
+    private static func thumbnail(_ src: CGImageSource, maxPixelSize: Int) -> NSImage? {
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+    }
+
+    static func thumbnail(url: URL, maxPixelSize: Int = 240) -> NSImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return thumbnail(src, maxPixelSize: maxPixelSize)
+    }
+
+    static func thumbnail(data: Data, maxPixelSize: Int = 240) -> NSImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return thumbnail(src, maxPixelSize: maxPixelSize)
+    }
 }
 
 actor CoverLibrary {
-    /// 返回按优先级、去重后的封面；总数不足 minCount 时用后续来源补齐
-    func load(minCount: Int = 48) async -> [Cover] {
+    /// 返回按优先级、去重后的封面; 总数不足 minCount 时用榜单补齐, 最多 maxCount 张
+    func load(minCount: Int = 36, maxCount: Int = 120) async -> [Cover] {
         var out: [Cover] = []
         var seen = Set<String>()
-        func add(_ cs: [Cover]) { for c in cs where seen.insert(c.id).inserted { out.append(c) } }
-        add(await uploads())
-        add(await fromMusic(recent: true))
-        add(await fromMusic(recent: false))
-        if out.count < minCount { add(await charts()) }
-        return out.map { c in
-            guard let cg = c.image.cgImage(forProposedRect: nil, context: nil, hints: nil),
-                  let ctx = CGContext(data: nil, width: 240, height: 240, bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
-            else { return c }
-            ctx.interpolationQuality = .high
-            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 240, height: 240))
-            guard let out = ctx.makeImage() else { return c }
-            return Cover(id: c.id, image: NSImage(cgImage: out, size: NSSize(width: 240, height: 240)), source: c.source)
+        func add(_ cs: [Cover]) {
+            for c in cs where out.count < maxCount && seen.insert(c.id).inserted { out.append(c) }
         }
+        add(await uploads())
+        if out.count < maxCount { add(await fromMusic(recent: true, limit: maxCount - out.count)) }
+        if out.count < maxCount { add(await fromMusic(recent: false, limit: maxCount - out.count)) }
+        if out.count < minCount { add(await charts(limit: minCount - out.count)) }
+        return out
     }
 
     func uploads() async -> [Cover] {
         let fs = (try? FileManager.default.contentsOfDirectory(at: Dirs.uploads, includingPropertiesForKeys: nil)) ?? []
         return fs.filter { $0.pathExtension == "jpg" }.compactMap { u in
-            NSImage(contentsOf: u).map { Cover(id: "up:" + u.lastPathComponent, image: $0, source: 3) }
+            ImageTools.thumbnail(url: u, maxPixelSize: 240).map { Cover(id: "up:" + u.lastPathComponent, image: $0, source: 3) }
         }
     }
 
@@ -74,7 +90,8 @@ actor CoverLibrary {
     }
 
     /// 从 Music 取专辑封面: 每个专辑取一首歌的第一张封面，写入磁盘缓存
-    func fromMusic(recent: Bool) async -> [Cover] {
+    func fromMusic(recent: Bool, limit: Int) async -> [Cover] {
+        guard limit > 0 else { return [] }
         let pl = recent ? "playlist \"最近播放\"" : "library playlist 1"
         let listScript = """
         if application "Music" is not running then return {}
@@ -104,9 +121,14 @@ actor CoverLibrary {
             if seen.insert(key).inserted { albums.append((key, p[2])) }
         }
         var covers: [Cover] = []
+        var got = Set<String>()
         for a in albums.prefix(recent ? 60 : 150) {
+            if covers.count >= limit { break }
+            if got.contains(a.key) { continue }
             let f = Dirs.covers.appendingPathComponent(Dirs.fileName(a.key))
-            if let img = NSImage(contentsOf: f) { covers.append(Cover(id: a.key, image: img, source: recent ? 0 : 1)); continue }
+            if let img = ImageTools.thumbnail(url: f, maxPixelSize: 240) {
+                got.insert(a.key); covers.append(Cover(id: a.key, image: img, source: recent ? 0 : 1)); continue
+            }
             let art = """
             tell application "Music"
               try
@@ -118,29 +140,36 @@ actor CoverLibrary {
             """
             if let r = osa(art), !r.data.isEmpty, let img = NSImage(data: r.data), let jpg = ImageTools.squareJPEG(img, size: 600) {
                 try? jpg.write(to: f)
-                if let sq = NSImage(data: jpg) { covers.append(Cover(id: a.key, image: sq, source: recent ? 0 : 1)) }
+                if let sq = ImageTools.thumbnail(data: jpg, maxPixelSize: 240) {
+                    got.insert(a.key); covers.append(Cover(id: a.key, image: sq, source: recent ? 0 : 1))
+                }
             }
         }
         return covers
     }
 
-    /// Apple 公开榜单(多个地区合并)
-    func charts() async -> [Cover] {
+    /// Apple 公开榜单(只取两个地区, 用于本地封面不足时补齐)
+    func charts(limit: Int = 36) async -> [Cover] {
         var covers: [Cover] = []
-        for region in ["cn", "us", "kr", "tw"] {
+        outer: for region in ["cn", "us"] {
             guard let url = URL(string: "https://rss.marketingtools.apple.com/api/v2/\(region)/music/most-played/50/albums.json"),
                   let (data, _) = try? await URLSession.shared.data(from: url),
                   let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let res = (j["feed"] as? [String: Any])?["results"] as? [[String: Any]] else { continue }
-            for r in res {
+            for r in res.prefix(25) {
+                if covers.count >= limit { break outer }
                 guard let id = r["id"] as? String, var art = r["artworkUrl100"] as? String else { continue }
                 art = art.replacingOccurrences(of: "100x100bb", with: "600x600bb")
                 let f = Dirs.covers.appendingPathComponent(Dirs.fileName("chart:" + id))
-                if let img = NSImage(contentsOf: f) { covers.append(Cover(id: "chart:" + id, image: img, source: 2)); continue }
+                if let img = ImageTools.thumbnail(url: f, maxPixelSize: 240) {
+                    covers.append(Cover(id: "chart:" + id, image: img, source: 2)); continue
+                }
                 guard let u = URL(string: art), let (d, _) = try? await URLSession.shared.data(from: u),
                       let img = NSImage(data: d), let jpg = ImageTools.squareJPEG(img, size: 600) else { continue }
                 try? jpg.write(to: f)
-                if let sq = NSImage(data: jpg) { covers.append(Cover(id: "chart:" + id, image: sq, source: 2)) }
+                if let sq = ImageTools.thumbnail(data: jpg, maxPixelSize: 240) {
+                    covers.append(Cover(id: "chart:" + id, image: sq, source: 2))
+                }
             }
         }
         return covers
