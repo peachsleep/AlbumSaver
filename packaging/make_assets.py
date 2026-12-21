@@ -267,8 +267,56 @@ def make_icon():
     subprocess.run(["iconutil", "-c", "icns", iconset, "-o", icns], check=True)
     shutil.rmtree(iconset)
 
+def make_dmg_background():
+    """DMG 窗口背景：淡黄底 + 左右留出图标位置 + 中间箭头 + 底部提示文字"""
+    S = 4
+    W, H = 600 * S, 400 * S
+    bg = gradient_diag((W, H), (255, 250, 226), (255, 236, 178)).convert("RGBA")
+    bg.alpha_composite(soft_layer((W, H), [
+        (520 * S, 50 * S, 160 * S, (255, 214, 120, 105)),
+        (60 * S, 360 * S, 150 * S, (255, 226, 158, 105)),
+        (300 * S, 400 * S, 160 * S, (255, 244, 205, 95)),
+        (590 * S, 360 * S, 110 * S, (250, 204, 102, 85)),
+    ], blur=60 * S))
+
+    # 角落音符点缀（中间留给图标和箭头）
+    art = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    for ch, x, y, sz, ang, col, a in [
+        ("♫", 48, 56, 48, -8, (214, 148, 40), 205),
+        ("♪", 555, 60, 34, 10, (228, 168, 62), 200),
+        ("♬", 554, 338, 42, -4, (220, 156, 48), 195),
+        ("♪", 58, 340, 36, 8, (236, 180, 80), 205),
+        ("♩", 292, 66, 30, -6, (240, 196, 108), 190),
+        ("♪", 300, 348, 26, 10, (238, 188, 96), 190),
+    ]:
+        paste_glyph(art, ch, x * S, y * S, sz * S, ang, col, a)
+    bg.alpha_composite(art)
+
+    # 中间引导箭头
+    d = ImageDraw.Draw(bg)
+    ax0, ax1, ay = 236 * S, 362 * S, 190 * S
+    amber = (198, 130, 26, 225)
+    d.line([(ax0, ay), (ax1, ay)], fill=amber, width=6 * S)
+    d.ellipse((ax0 - 7 * S, ay - 7 * S, ax0 + 7 * S, ay + 7 * S), fill=amber)
+    d.polygon([(ax1 + 22 * S, ay), (ax1 - 4 * S, ay - 16 * S), (ax1 - 4 * S, ay + 16 * S)], fill=amber)
+
+    # 底部提示文字
+    try:
+        font = ImageFont.truetype("/System/Library/Fonts/Hiragino Sans GB.ttc", 16 * S)
+    except Exception:
+        font = ImageFont.truetype("/System/Library/Fonts/STHeiti Medium.ttc", 16 * S)
+    text = "把 AlbumSaver 拖到 Applications 文件夹里安装"
+    bbox = font.getbbox(text)
+    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    td = ImageDraw.Draw(bg)
+    td.text(((W - tw) / 2 - bbox[0], 305 * S - bbox[1]), text, font=font, fill=(122, 82, 18, 235))
+
+    bg.resize((1200, 800), Image.LANCZOS).convert("RGB").save(os.path.join(RES, "dmg-background@2x.png"), "PNG")
+    bg.resize((600, 400), Image.LANCZOS).convert("RGB").save(os.path.join(RES, "dmg-background.png"), "PNG")
+
 if __name__ == "__main__":
     make_background("light")
     make_background("dark")
     make_icon()
+    make_dmg_background()
     print("assets generated")
