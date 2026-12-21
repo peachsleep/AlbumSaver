@@ -43,7 +43,6 @@ cat > $APP/Contents/Info.plist <<P
 <key>NSHumanReadableCopyright</key><string>Copyright © 2026 AlbumSaver</string>
 <key>NSAppleEventsUsageDescription</key><string>读取并控制音乐软件正在播放的曲目、封面与播放状态</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>LSUIElement</key><true/>
 </dict></plist>
 P
 

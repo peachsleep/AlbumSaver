@@ -67,65 +67,105 @@ def paste_glyph(canvas, ch, cx, cy, size, angle, color, alpha=255):
     py = int(round(cy - glyph.height / 2))
     canvas.alpha_composite(glyph, (px, py))
 
-def make_background(scale_out=2):
-    """设计稿坐标系 620x420，先按 4x 绘制再缩到目标尺寸，保证边缘平滑"""
+def make_background(variant="light"):
+    """设计稿坐标系 620x420，先按 4x 绘制再缩到目标尺寸，保证边缘平滑。
+    light: 淡黄底 + 琥珀音符；dark: 暖棕底（供系统深色模式安装器使用，白字可读）。"""
     S = 4
     W, H = 620 * S, 420 * S
-    bg = gradient_diag((W, H), (255, 250, 226), (255, 236, 178)).convert("RGBA")
+    if variant == "light":
+        c_grad = ((255, 250, 226), (255, 236, 178))
+        blobs = [
+            (540 * S, 64 * S, 185 * S, (255, 214, 120, 115)),
+            (70 * S, 400 * S, 170 * S, (255, 226, 158, 105)),
+            (315 * S, 440 * S, 150 * S, (255, 244, 205, 95)),
+            (610 * S, 390 * S, 120 * S, (250, 204, 102, 85)),
+        ]
+        disc_fill = (255, 252, 238, 140)
+        rings = (214, 154, 44)
+        hole = (212, 142, 28, 185)
+        notes = [
+            ("♫", 495, 100, 104, -7, (176, 106, 16), 220),
+            ("♪", 578, 236, 62, 8, (214, 146, 36), 200),
+            ("♬", 444, 336, 58, -5, (226, 160, 52), 215),
+            ("♩", 84, 342, 60, 10, (206, 138, 32), 185),
+            ("♪", 58, 74, 36, -12, (236, 178, 78), 215),
+            ("♫", 198, 60, 30, 6, (238, 186, 94), 225),
+            ("♪", 392, 388, 26, 12, (240, 192, 108), 230),
+            ("♩", 156, 394, 24, -8, (233, 176, 78), 205),
+            ("♪", 606, 356, 30, 10, (226, 164, 62), 200),
+        ]
+        dots = [
+            (420, 52, 4, (226, 164, 62, 190)),
+            (600, 128, 3, (244, 196, 108, 210)),
+            (48, 250, 3, (226, 164, 62, 160)),
+            (360, 322, 3, (255, 255, 255, 230)),
+            (520, 382, 4, (226, 164, 62, 160)),
+        ]
+        suffix = ""
+    else:
+        c_grad = ((58, 44, 26), (30, 22, 14))
+        blobs = [
+            (540 * S, 64 * S, 185 * S, (196, 132, 36, 120)),
+            (70 * S, 400 * S, 170 * S, (150, 96, 24, 110)),
+            (315 * S, 440 * S, 150 * S, (96, 68, 32, 100)),
+            (610 * S, 390 * S, 120 * S, (170, 112, 32, 90)),
+        ]
+        disc_fill = (255, 232, 180, 26)
+        rings = (236, 180, 84)
+        hole = (236, 180, 84, 190)
+        notes = [
+            ("♫", 495, 100, 104, -7, (255, 214, 128), 220),
+            ("♪", 578, 236, 62, 8, (245, 198, 108), 205),
+            ("♬", 444, 336, 58, -5, (238, 188, 96), 210),
+            ("♩", 84, 342, 60, 10, (226, 174, 86), 190),
+            ("♪", 58, 74, 36, -12, (206, 158, 78), 200),
+            ("♫", 198, 60, 30, 6, (190, 146, 72), 200),
+            ("♪", 392, 388, 26, 12, (168, 128, 62), 190),
+            ("♩", 156, 394, 24, -8, (182, 140, 68), 190),
+            ("♪", 606, 356, 30, 10, (200, 152, 74), 195),
+        ]
+        dots = [
+            (420, 52, 4, (244, 196, 108, 190)),
+            (600, 128, 3, (244, 196, 108, 190)),
+            (48, 250, 3, (230, 180, 96, 150)),
+            (360, 322, 3, (255, 255, 255, 120)),
+            (520, 382, 4, (230, 180, 96, 150)),
+        ]
+        suffix = "-darkAqua"
+
+    bg = gradient_diag((W, H), c_grad[0], c_grad[1]).convert("RGBA")
 
     # 柔和色块
-    bg.alpha_composite(soft_layer((W, H), [
-        (540 * S, 64 * S, 185 * S, (255, 214, 120, 115)),
-        (70 * S, 400 * S, 170 * S, (255, 226, 158, 105)),
-        (315 * S, 440 * S, 150 * S, (255, 244, 205, 95)),
-        (610 * S, 390 * S, 120 * S, (250, 204, 102, 85)),
-    ], blur=64 * S))
+    bg.alpha_composite(soft_layer((W, H), blobs, blur=64 * S))
 
     # 右侧淡淡的唱片圆环
     layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
     cx, cy = 516 * S, 208 * S
-    d.ellipse((cx - 138 * S, cy - 138 * S, cx + 138 * S, cy + 138 * S), fill=(255, 252, 238, 140))
+    d.ellipse((cx - 138 * S, cy - 138 * S, cx + 138 * S, cy + 138 * S), fill=disc_fill)
     for r, a in [(138, 95), (112, 62), (86, 52), (60, 42)]:
-        d.ellipse((cx - r * S, cy - r * S, cx + r * S, cy + r * S), outline=(214, 154, 44, a), width=max(2, int(1.4 * S)))
-    d.ellipse((cx - 15 * S, cy - 15 * S, cx + 15 * S, cy + 15 * S), fill=(212, 142, 28, 185))
+        d.ellipse((cx - r * S, cy - r * S, cx + r * S, cy + r * S), outline=rings + (a,), width=max(2, int(1.4 * S)))
+    d.ellipse((cx - 15 * S, cy - 15 * S, cx + 15 * S, cy + 15 * S), fill=hole)
     d.ellipse((cx - 4 * S, cy - 4 * S, cx + 4 * S, cy + 4 * S), fill=(255, 255, 255, 230))
     bg.alpha_composite(layer)
 
     # 音符：右侧与角落点缀，中间偏左留给安装器文字
-    notes = [
-        ("♫", 495, 100, 104, -7, (176, 106, 16), 220),
-        ("♪", 578, 236, 62, 8, (214, 146, 36), 200),
-        ("♬", 444, 336, 58, -5, (226, 160, 52), 215),
-        ("♩", 84, 342, 60, 10, (206, 138, 32), 185),
-        ("♪", 58, 74, 36, -12, (236, 178, 78), 215),
-        ("♫", 198, 60, 30, 6, (238, 186, 94), 225),
-        ("♪", 392, 388, 26, 12, (240, 192, 108), 230),
-        ("♩", 156, 394, 24, -8, (233, 176, 78), 205),
-        ("♪", 606, 356, 30, 10, (226, 164, 62), 200),
-    ]
     art = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     for ch, x, y, sz, ang, col, a in notes:
         paste_glyph(art, ch, x * S, y * S, sz * S, ang, col, a)
     bg.alpha_composite(art)
 
     # 细小的装饰圆点
-    dots = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    dd = ImageDraw.Draw(dots)
-    for (x, y, r, col) in [
-        (420, 52, 4, (226, 164, 62, 190)),
-        (600, 128, 3, (244, 196, 108, 210)),
-        (48, 250, 3, (226, 164, 62, 160)),
-        (360, 322, 3, (255, 255, 255, 230)),
-        (520, 382, 4, (226, 164, 62, 160)),
-    ]:
+    dots_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    dd = ImageDraw.Draw(dots_layer)
+    for (x, y, r, col) in dots:
         dd.ellipse(((x - r) * S, (y - r) * S, (x + r) * S, (y + r) * S), fill=col)
-    bg.alpha_composite(dots)
+    bg.alpha_composite(dots_layer)
 
     out2x = bg.resize((1240, 840), Image.LANCZOS).convert("RGB")
-    out2x.save(os.path.join(RES, "background@2x.png"), "PNG")
+    out2x.save(os.path.join(RES, f"background{suffix}@2x.png"), "PNG")
     out1x = bg.resize((620, 420), Image.LANCZOS).convert("RGB")
-    out1x.save(os.path.join(RES, "background.png"), "PNG")
+    out1x.save(os.path.join(RES, f"background{suffix}.png"), "PNG")
 
 def rounded_mask(size, box, radius, ss=4):
     m = Image.new("L", (size[0] * ss, size[1] * ss), 0)
@@ -228,6 +268,7 @@ def make_icon():
     shutil.rmtree(iconset)
 
 if __name__ == "__main__":
-    make_background()
+    make_background("light")
+    make_background("dark")
     make_icon()
     print("assets generated")

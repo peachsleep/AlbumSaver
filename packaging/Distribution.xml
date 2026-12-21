@@ -10,6 +10,7 @@
         </allowed-os-versions>
     </volume-check>
     <background file="background.png" alignment="center" scaling="tofit"/>
+    <background-darkAqua file="background-darkAqua.png" alignment="center" scaling="tofit"/>
     <welcome file="welcome.html"/>
     <conclusion file="conclusion.html"/>
     <choices-outline>
