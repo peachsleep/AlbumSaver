@@ -6,11 +6,15 @@ enum MiniPlaybackAction {
     case previous, playPause, next
 }
 
-/// 暂停/关闭 Music 后留在桌面左上角的迷你条:
-/// 平时半透明贴在角落, 鼠标悬停变清晰; 点击后不再展开小窗, 而是直接进入全屏,
-/// 全屏画面显示暂停中的歌曲与控制, 用户可以选择继续播放、切歌, 或关闭/按 Esc 回到专辑封面墙。
+final class MiniPopState: ObservableObject {
+    @Published var value = 0
+}
+
+/// 暂停/关闭平台后留在桌面左上角的迷你条:
+/// 平时半透明贴在角落, 鼠标悬停变清晰; 出现时不再从控制条平移过来, 而是在左上角原地轻微气泡弹出;
+/// 点击后不展开小窗也不进全屏, 直接在桌面层显示暂停中的播放画面。
 ///
-/// 性能要点: 迷你条(210x46)是固定尺寸窗口, 悬停/滑出动画只改窗口位置与透明度,
+/// 性能要点: 迷你条(210x46)是固定尺寸窗口, 悬停/弹出动画只改窗口透明度与内容 scale,
 /// 不在动画过程中逐帧改窗口尺寸; 悬停检测用轻量定时器查询鼠标位置, 不用鼠标事件洪流。
 @MainActor
 final class MiniPlayerController {
@@ -23,6 +27,7 @@ final class MiniPlayerController {
     private var visible = false
     private var revealed = false
     private var onOpen: (() -> Void)?
+    private let pop = MiniPopState()
 
     private let collapsedSize = CGSize(width: 210, height: 46)
     private let restAlpha: CGFloat = 0.46
@@ -33,8 +38,7 @@ final class MiniPlayerController {
         CGRect(x: leftX, y: topY - collapsedSize.height, width: collapsedSize.width, height: collapsedSize.height)
     }
     private var revealFrame: CGRect { restFrame.offsetBy(dx: 8, dy: 0) }
-    /// 原桌面控制条位置(用于暂停时从控制条位置滑到左上角)
-    private var originFrame: CGRect = .zero
+    /// 原桌面控制条位置已不再用于平移: 迷你条直接在左上角原地气泡弹出
 
     /// 预创建迷你条面板(不显示), 避免暂停那一刻才创建 NSHostingView 造成掉帧
     func warm(music: MusicBridge) {
@@ -42,7 +46,7 @@ final class MiniPlayerController {
         if panel == nil { _ = ensurePanel(music: music) }
     }
 
-    func show(music: MusicBridge, from: CGRect?, screen: NSScreen? = nil, onOpen: @escaping () -> Void) {
+    func show(music: MusicBridge, screen: NSScreen? = nil, onOpen: @escaping () -> Void) {
         self.music = music
         self.onOpen = onOpen
         let scr = screen ?? NSScreen.main ?? NSScreen.screens.first
@@ -51,28 +55,19 @@ final class MiniPlayerController {
         ensurePanel(music: music)
         guard let p = panel else { return }
         if visible { return }
-        NSLog("AS mini show from=\(from.map { "\($0)" } ?? "nil")")
-        if let from, from.width > 20, from.height > 20 {
-            originFrame = from
-        } else if originFrame == .zero {
-            originFrame = CGRect(x: scr.frame.midX - 260, y: scr.frame.midY - 60, width: 520, height: 120)
-        }
         visible = true
         revealed = false
         enterTime = nil; leaveTime = nil
         p.ignoresMouseEvents = true
-        let target = restFrame
-        let start = CGRect(x: originFrame.midX - collapsedSize.width / 2,
-                           y: originFrame.midY - collapsedSize.height / 2,
-                           width: collapsedSize.width, height: collapsedSize.height)
-        p.setFrame(start, display: false)
-        p.alphaValue = 0.9
+        // 不再从控制条位置滑过来: 直接出现在左上角固定位置, 只做轻微气泡缩放 + 淡入
+        p.setFrame(restFrame, display: false)
+        p.alphaValue = 0
         p.orderFrontRegardless()
         startMonitoring()
+        pop.value += 1
         NSAnimationContext.runAnimationGroup { c in
-            c.duration = 0.5
+            c.duration = 0.22
             c.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            p.animator().setFrame(target, display: false)
             p.animator().alphaValue = restAlpha
         }
     }
@@ -105,7 +100,7 @@ final class MiniPlayerController {
         p.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         p.ignoresMouseEvents = true
         p.becomesKeyOnlyIfNeeded = true
-        let host = NSHostingView(rootView: MiniPillView(music: music, onTap: { [weak self] in self?.open() }))
+        let host = NSHostingView(rootView: MiniPillView(music: music, pop: pop, onTap: { [weak self] in self?.open() }))
         host.frame = CGRect(origin: .zero, size: collapsedSize)
         p.contentView = host
         panel = p
@@ -156,10 +151,10 @@ final class MiniPlayerController {
         }
     }
 
-    /// 点击悬浮条: 交给 Display 直接进入全屏(暂停中的歌曲画面), 不显示小窗
+    /// 点击悬浮条: 交给 Display 在桌面层直接显示暂停中的播放画面, 不显示小窗、不进全屏
     private func open() {
         guard visible else { return }
-        NSLog("AS mini open overlay")
+        NSLog("AS mini open paused card")
         onOpen?()
     }
 
@@ -193,7 +188,9 @@ struct MiniProgressBar: View {
 
 private struct MiniPillView: View {
     @ObservedObject var music: MusicBridge
+    @ObservedObject var pop: MiniPopState
     var onTap: () -> Void
+    @State private var popScale: CGFloat = 1
 
     var body: some View {
         Button(action: onTap) {
@@ -222,6 +219,16 @@ private struct MiniPillView: View {
             .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
         }
         .buttonStyle(.plain)
-        .help("点击打开全屏播放画面")
+        .scaleEffect(popScale)
+        .onChange(of: pop.value) { _, _ in
+            // 气泡弹出: 先缩到 0.9, 再轻微回弹到 1(幅度很小, 不夸张)
+            var t = Transaction()
+            t.disablesAnimations = true
+            withTransaction(t) { popScale = 0.9 }
+            DispatchQueue.main.async {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) { popScale = 1 }
+            }
+        }
+        .help("点击打开播放画面")
     }
 }

@@ -146,10 +146,10 @@ final class DisplayController: ObservableObject {
         Publishers.CombineLatest(m.$musicRunning, m.$playing)
             .sink { [weak self] _, _ in DispatchQueue.main.async { self?.evaluate() } }
             .store(in: &bag)
-        // 有/无歌词切换时画面整体平移, 单独的桌面控制条面板要同步做同样的位移动画
+        // 有/无歌词切换时画面整体平移, 单独面板绘制的桌面控制条直接绑定同一个状态变化,
+        // 不做 runloop 转发, 和控制条占位区在同一帧内按同样的 0.8s easeInOut 一起移动
         core.model.$centerStage
             .dropFirst()
-            .receive(on: RunLoop.main)
             .sink { [weak self] centered in
                 MainActor.assumeIsolated { self?.controls.animateCenterStage(centered) }
             }
@@ -262,7 +262,9 @@ final class DisplayController: ObservableObject {
         let m = core.model.music
         let playing = m.playing, running = m.musicRunning
         defer { wasPlaying = playing }
-        // 播放期间预先创建迷你条面板, 暂停时直接淡入/滑动, 不再临时创建 SwiftUI 视图导致卡顿
+        // 恢复播放或平台退出时收起暂停时的桌面播放画面
+        if playing || !running { core.model.showPausedCard = false }
+        // 播放期间预先创建迷你条面板, 暂停时直接淡入/气泡弹出, 不再临时创建 SwiftUI 视图导致卡顿
         if playing { mini.warm(music: m) }
         if shown == .overlay {
             if !playing && mode == .overlay { dismissed = false }
@@ -278,20 +280,18 @@ final class DisplayController: ObservableObject {
                 show(.desktop)
             } else if running {
                 // 暂停期间保留桌面封面墙, 同时把进度条收成左上角迷你条
-                let from = controls.currentFrame
-                let miniScreen = controls.currentScreen
                 show(.desktop)
                 if m.track != nil {
-                    showMini(music: m, from: from, screen: miniScreen)
+                    if core.model.showPausedCard { mini.hide() }
+                    else { showMini(music: m, screen: controls.currentScreen) }
                 } else {
+                    core.model.showPausedCard = false
                     mini.hide()
                 }
             } else {
-                // 关闭 Music 后: 还原壁纸, 把进度条滑到左上角迷你条
-                let from = controls.currentFrame
-                let miniScreen = controls.currentScreen
+                // 关闭平台后: 还原壁纸, 左上角气泡弹出迷你条
                 hide()   // 也包含刚从全屏盖住退出、仍保留的窗口
-                showMini(music: m, from: from, screen: miniScreen)
+                showMini(music: m, screen: controls.currentScreen)
             }
         case .overlay:
             if !playing { dismissed = false }
@@ -304,10 +304,10 @@ final class DisplayController: ObservableObject {
             } else if m.musicRunning, m.track != nil {
                 // 暂停/停止但平台仍在运行且有曲目: 关闭全屏后回到专辑封面墙(桌面层) + 左上角迷你条
                 show(.desktop)
-                showMini(music: m, from: nil, screen: controls.currentScreen)
+                showMini(music: m, screen: controls.currentScreen)
             } else if m.track != nil {
                 if shown == .desktop { hide() }
-                showMini(music: m, from: nil, screen: controls.currentScreen)
+                showMini(music: m, screen: controls.currentScreen)
             } else {
                 if shown == .desktop { hide() }
                 mini.hide()
@@ -316,22 +316,31 @@ final class DisplayController: ObservableObject {
     }
 
     /// 只在有曲目信息时显示左上角迷你条; 没有曲目则不出现
-    private func showMini(music: MusicBridge, from: CGRect?, screen: NSScreen?) {
+    private func showMini(music: MusicBridge, screen: NSScreen?) {
         guard music.track != nil else { mini.hide(); return }
-        mini.show(music: music, from: from, screen: screen) { [weak self] in
-            self?.openPausedOverlay()
+        mini.show(music: music, screen: screen) { [weak self] in
+            self?.openPausedCard()
         }
     }
 
-    /// 点击暂停时的左上角悬浮条: 不展开小窗, 直接进入全屏(显示暂停中的曲目与播放控制);
-    /// 用户可以在里面继续播放/切歌, 或点左上角关闭/按 Esc 退出回到专辑封面墙
-    private func openPausedOverlay() {
+    /// 点击暂停时的左上角悬浮条: 不再平移, 也不进全屏, 而是直接在桌面层显示暂停中的播放画面
+    /// (封面/歌词/桌面控制条); 用户可以继续播放、切歌, 或点控制条上的 × 收起回到专辑封面墙
+    private func openPausedCard() {
         guard let core else { return }
         let m = core.model.music
         guard m.track != nil else { return }
         mini.hide()
         dismissed = false
-        show(.overlay)
+        core.model.showPausedCard = true
+        if shown != .desktop { show(.desktop) }
+    }
+
+    /// 收起暂停时的桌面播放画面, 回到封面墙并重新显示左上角迷你条
+    private func closePausedCard() {
+        guard let core else { return }
+        core.model.showPausedCard = false
+        let m = core.model.music
+        if !m.playing, m.track != nil { showMini(music: m, screen: controls.currentScreen) }
     }
 
     func showOverlayNow() { show(.overlay) }
@@ -438,6 +447,7 @@ final class DisplayController: ObservableObject {
                 controls.detach()
                 syncTint()
                 controls.onFullscreen = { [weak self] in self?.showOverlayNow() }
+                controls.onClose = { [weak self] in self?.closePausedCard() }
                 if let s = NSScreen.main ?? NSScreen.screens.first { controls.attach(core: core, screen: s) }
                 retargetWindows(to: .desktop)
                 NSLog("AS display retarget desktop windows=\(windows.count)")
@@ -445,6 +455,7 @@ final class DisplayController: ObservableObject {
             return
         }
 
+        if kind == .overlay { core.model.showPausedCard = false }
         if shown == .overlay { endOverlaySession() }
         closeWindows(); removeMonitors()
         shown = kind
@@ -485,6 +496,7 @@ final class DisplayController: ObservableObject {
         if kind == .desktop {
             syncTint()
             controls.onFullscreen = { [weak self] in self?.showOverlayNow() }
+            controls.onClose = { [weak self] in self?.closePausedCard() }
             if let s = NSScreen.main ?? NSScreen.screens.first { controls.attach(core: core, screen: s) }
         }
         NSLog("AS display show \(kind) windows=\(windows.count) level=\(lvl.rawValue) frames=\(windows.map { $0.window.frame }) screens=\(NSScreen.screens.map { $0.frame })")

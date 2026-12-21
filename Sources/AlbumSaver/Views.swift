@@ -8,6 +8,8 @@ final class Model: ObservableObject {
     @Published var lyrics: [LyricLine] = []
     /// 找不到歌词 / 4 秒内没拿到歌词时把封面等整体平滑移到画面中心
     @Published var centerStage = false
+    /// 暂停时点击左上角迷你条后, 在桌面层直接显示暂停中的播放画面(而不是全屏)
+    @Published var showPausedCard = false
     @Published var colors: [Color] = Model.loadColors()
     static func loadColors() -> [Color] {
         guard let a = UserDefaults.standard.array(forKey: "lastColors") as? [[Double]], a.count == 9 else { return Palette.fallback }
@@ -226,12 +228,12 @@ struct NowPlayingView: View {
         let lw: CGFloat = 500
         return HStack(alignment: .center, spacing: 80) {
             VStack(alignment: .leading, spacing: 24) {
-                // 封面统一放在 520x520 正方形里居中显示; 非正方形封面按中间裁切铺满, 不再出现长条/偏向一侧
+                // 封面保持原比例完整显示(不裁切不放大), 放进 520x520 方框里水平垂直居中,
+                // 与下方居中的歌名/歌手/控制条共用同一条中轴线
                 ZStack(alignment: .center) {
                     if let img = music.artwork {
-                        Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
-                            .frame(width: 520, height: 520)
-                            .clipped()
+                        Image(nsImage: img).resizable().aspectRatio(contentMode: .fit)
+                            .frame(width: 520, height: 520, alignment: .center)
                             .clipShape(RoundedRectangle(cornerRadius: 14))
                             .shadow(color: .black.opacity(0.5), radius: 40, y: 20)
                             .id(music.artworkKey)

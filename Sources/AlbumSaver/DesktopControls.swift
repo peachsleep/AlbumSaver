@@ -31,6 +31,7 @@ final class DesktopControls {
     private var shiftingUntil: Date?
     private var latestReportedFrame: CGRect?
     var onFullscreen: () -> Void = {}
+    var onClose: () -> Void = {}
     /// 当前(或最后一次)控制条在屏幕里的位置与所在屏幕(用于关闭/暂停 Music 后把进度条滑到左上角)
     var currentFrame: CGRect? { (shown ? panel?.frame : nil) ?? lastFrame }
     var currentScreen: NSScreen? { screen }
@@ -81,7 +82,8 @@ final class DesktopControls {
         p.alphaValue = 0
         p.becomesKeyOnlyIfNeeded = true
         let host = NSHostingView(rootView: CompactControlsView(music: core.model.music, state: state,
-                                                               onFullscreen: { [weak self] in self?.onFullscreen() }))
+                                                               onFullscreen: { [weak self] in self?.onFullscreen() },
+                                                               onClose: { [weak self] in self?.onClose() }))
         host.frame = CGRect(origin: .zero, size: Self.designSize)
         p.contentView = host
         panel = p
@@ -209,6 +211,7 @@ struct CompactControlsView: View {
     @ObservedObject var music: MusicBridge
     @ObservedObject var state: ControlState
     var onFullscreen: () -> Void
+    var onClose: () -> Void = {}
     @State private var dragProgress: Double?
     private func fmt(_ s: Double) -> String { let t = Int(max(0, s)); return String(format: "%d:%02d", t / 60, t % 60) }
 
@@ -233,8 +236,16 @@ struct CompactControlsView: View {
                     Button { music.next() } label: { Image(systemName: "forward.fill") }
                 }
                 .font(.system(size: 22))
-                HStack { Spacer(); Button { onFullscreen() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                    .font(.system(size: 16)).help("全屏") }
+                HStack(spacing: 16) {
+                    Spacer()
+                    if !music.playing {
+                        // 暂停时显示的桌面播放画面: 可以收起回到专辑封面墙
+                        Button { onClose() } label: { Image(systemName: "xmark").font(.system(size: 15)) }
+                            .help("收起，返回专辑封面墙")
+                    }
+                    Button { onFullscreen() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                        .font(.system(size: 16)).help("全屏")
+                }
             }
             .buttonStyle(.plain)
             HStack(spacing: 8) {

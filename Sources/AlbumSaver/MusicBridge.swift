@@ -317,11 +317,9 @@ final class MusicBridge: ObservableObject {
             self.artInFlight.remove(key)
             if let img {
                 self.artAttempts[key] = nil
-                // 非正方形的专辑封面统一居中裁成正方形, 播放画面/小窗里都不会出现长条或留白
-                let squared = ImageTools.square(img)
-                self.storeArtwork(squared, for: key)
+                self.storeArtwork(img, for: key)
                 if self.artDesiredKey == key {
-                    self.artwork = squared
+                    self.artwork = img
                     self.artworkKey = key
                 }
             } else {

@@ -8,8 +8,10 @@ struct RootView: View {
     @ObservedObject var surface: WindowSurface
     var body: some View {
         let style = surface.style
-        // 全屏盖住时即使暂停也保留正在播放画面(带进度条/播放控制), 方便直接在全屏里恢复播放
-        let showNow = music.musicRunning && music.track != nil && (music.playing || style == .overlay)
+        // 全屏盖住时即使暂停也保留正在播放画面(带进度条/播放控制), 方便直接在全屏里恢复播放;
+        // 桌面层暂停时默认回到封面墙, 点击迷你条后 showPausedCard 让桌面层也显示暂停中的播放画面
+        let pausedCard = style == .desktop && model.showPausedCard && music.musicRunning && music.track != nil
+        let showNow = music.musicRunning && music.track != nil && (music.playing || style == .overlay || pausedCard)
         ZStack {
             // 封面墙常驻在播放画面下方(Opacity 0): 暂停/恢复时只做 GPU 透明度交叉淡化,
             // 不再临时创建封面墙视图和上百个图层, 避免暂停瞬间掉帧

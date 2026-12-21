@@ -25,28 +25,21 @@ enum Dirs {
 }
 
 enum ImageTools {
-    /// 居中裁成正方形并缩放到 size，输出 JPEG
-    static func squareJPEG(_ img: NSImage, size: Int = 1000) -> Data? {
+    /// 按原比例缩小到最长边不超过 maxSide, 输出 JPEG(不裁切、不放大, 保留完整封面构图)
+    static func resizedJPEG(_ img: NSImage, maxSide: Int = 1000) -> Data? {
         guard let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-        let w = cg.width, h = cg.height, s = min(w, h)
-        guard let crop = cg.cropping(to: CGRect(x: (w - s) / 2, y: (h - s) / 2, width: s, height: s)),
-              let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
+        let w = cg.width, h = cg.height
+        guard w > 0, h > 0 else { return nil }
+        let k = min(1, CGFloat(maxSide) / CGFloat(max(w, h)))
+        let tw = max(1, Int((CGFloat(w) * k).rounded()))
+        let th = max(1, Int((CGFloat(h) * k).rounded()))
+        guard let ctx = CGContext(data: nil, width: tw, height: th, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpaceCreateDeviceRGB(),
                                   bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
         ctx.interpolationQuality = .high
-        ctx.draw(crop, in: CGRect(x: 0, y: 0, width: size, height: size))
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: tw, height: th))
         guard let out = ctx.makeImage() else { return nil }
         return NSBitmapImageRep(cgImage: out).representation(using: .jpeg, properties: [.compressionFactor: 0.88])
-    }
-
-    /// 居中裁成正方形(非正方形封面统一按中间裁切, 避免播放画面里出现长条/留白)
-    static func square(_ img: NSImage) -> NSImage {
-        guard let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return img }
-        let w = cg.width, h = cg.height
-        guard w > 0, h > 0, w != h else { return img }
-        let s = min(w, h)
-        guard let crop = cg.cropping(to: CGRect(x: (w - s) / 2, y: (h - s) / 2, width: s, height: s)) else { return img }
-        return NSImage(cgImage: crop, size: NSSize(width: s, height: s))
     }
 
     /// 用 ImageIO 直接读缩略图, 避免把磁盘上的 600/1000px 大图整张解码进内存
@@ -190,7 +183,7 @@ actor CoverLibrary {
               end try
             end tell
             """
-            if let r = osa(art), !r.data.isEmpty, let img = NSImage(data: r.data), let jpg = ImageTools.squareJPEG(img, size: 600) {
+            if let r = osa(art), !r.data.isEmpty, let img = NSImage(data: r.data), let jpg = ImageTools.resizedJPEG(img, maxSide: 600) {
                 try? jpg.write(to: f)
                 if let sq = ImageTools.thumbnail(data: jpg, maxPixelSize: 240) {
                     got.insert(a.key); covers.append(Cover(id: a.key, image: sq, source: recent ? 0 : 1))
@@ -299,18 +292,18 @@ actor CoverLibrary {
         req.setValue("AlbumSaver/0.1 (personal use)", forHTTPHeaderField: "User-Agent")
         guard let (d, _) = try? await URLSession.shared.data(for: req),
               !Task.isCancelled,
-              let img = NSImage(data: d), let jpg = ImageTools.squareJPEG(img, size: 600) else { return nil }
+              let img = NSImage(data: d), let jpg = ImageTools.resizedJPEG(img, maxSide: 600) else { return nil }
         let f = Dirs.covers.appendingPathComponent(Dirs.fileName("chart:" + item.id))
         try? jpg.write(to: f, options: .atomic)
         guard let sq = ImageTools.thumbnail(data: jpg, maxPixelSize: 240) else { return nil }
         return Cover(id: "chart:" + item.id, image: sq, source: 2)
     }
 
-    /// 导入图片: 居中裁成正方形，缩放到 1000x1000 保存
+    /// 导入图片: 保留原比例缩小到最长边 1000 保存
     func importImages(_ urls: [URL]) -> Int {
         var n = 0
         for u in urls {
-            guard let img = NSImage(contentsOf: u), let jpg = ImageTools.squareJPEG(img) else { continue }
+            guard let img = NSImage(contentsOf: u), let jpg = ImageTools.resizedJPEG(img) else { continue }
             let name = "\(UUID().uuidString).jpg"
             if (try? jpg.write(to: Dirs.uploads.appendingPathComponent(name))) != nil { n += 1 }
         }
