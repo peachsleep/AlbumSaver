@@ -39,8 +39,14 @@ final class MusicBridge: ObservableObject {
     /// 切歌瞬间 QQ音乐/网易云 可能短暂清空正在播放信息或返回一次暂停: 记录起始时间做延迟确认, 避免界面闪回封面墙
     private var missingSince: [MusicPlatform: Date] = [:]
     private var pausePendingSince: [MusicPlatform: Date] = [:]
+    /// 切歌加载中: 平台已经给出新曲目信息但暂时还没开始播放(playing=false), 先保持旧播放画面
+    private var switchPendingSince: [MusicPlatform: Date] = [:]
+    /// 用户刚点了播放/暂停: 在平台真正跟上之前, 用目标状态覆盖旧轮询结果, 避免界面被旧状态弹回去
+    private var commandPlayState: [MusicPlatform: (value: Bool, since: Date)] = [:]
     private let missingGrace: TimeInterval = 5.0
     private let pauseConfirmGrace: TimeInterval = 1.3
+    private let switchGrace: TimeInterval = 5.0
+    private let commandGrace: TimeInterval = 3.0
 
     // 各平台封面内存缓存
     private var artCache: [String: NSImage] = [:]
@@ -173,8 +179,16 @@ final class MusicBridge: ObservableObject {
         var results: [MusicPlatform: PlatformSnapshot] = [:]
         let now = Date()
         for (p, rawSnap) in raw.results {
-            let s = rawSnap
+            var s = rawSnap
             let old = snapshots[p]
+            // ⓪ 刚发出的播放/暂停命令: 平台还没处理完时可能仍返回旧状态, 用命令目标状态覆盖, 防止界面弹回
+            if let cmd = commandPlayState[p] {
+                if s.playing == cmd.value || now.timeIntervalSince(cmd.since) > commandGrace {
+                    commandPlayState[p] = nil
+                } else {
+                    s.playing = cmd.value
+                }
+            }
             // ① 曲目信息暂时缺失(切歌清空/查询超时): 5 秒内沿用上一首的播放中状态, 超时才回退到"未播放"画面
             if s.running, s.track == nil {
                 if !p.isScriptable, let o = old, o.running, o.track != nil, o.playing {
@@ -186,21 +200,33 @@ final class MusicBridge: ObservableObject {
             } else {
                 missingSince[p] = nil
             }
-            // ② 播放中短暂返回"暂停"(切歌瞬间): 延迟确认, 持续超过 pauseConfirmGrace 才真的当作暂停
-            if !p.isScriptable, s.running, !s.playing, let t = s.track, !t.name.isEmpty,
-               let o = old, o.running, o.playing, o.track != nil {
-                if let since = pausePendingSince[p] {
-                    if now.timeIntervalSince(since) < pauseConfirmGrace {
-                        pausePendingSince[p] = since
+            // ②a 切歌加载: 曲目已换成新的但平台暂时报告暂停(缓冲中), 在 switchGrace 内保持旧播放画面,
+            //     不要让界面先闪到封面墙/未播放再跳回播放画面
+            if !p.isScriptable, s.running, !s.playing, let nt = s.track, !nt.name.isEmpty,
+               let o = old, o.running, o.playing, let ot = o.track, ot != nt {
+                let since = switchPendingSince[p] ?? now
+                switchPendingSince[p] = since
+                if now.timeIntervalSince(since) < switchGrace { continue }
+                switchPendingSince[p] = nil
+                pausePendingSince[p] = nil
+            } else {
+                switchPendingSince[p] = nil
+                // ②b 播放中同一首歌短暂返回"暂停"(切歌瞬间): 延迟确认, 持续超过 pauseConfirmGrace 才当作暂停
+                if !p.isScriptable, s.running, !s.playing, let t = s.track, !t.name.isEmpty,
+                   let o = old, o.running, o.playing, o.track != nil {
+                    if let since = pausePendingSince[p] {
+                        if now.timeIntervalSince(since) < pauseConfirmGrace {
+                            pausePendingSince[p] = since
+                            continue
+                        }
+                        pausePendingSince[p] = nil
+                    } else {
+                        pausePendingSince[p] = now
                         continue
                     }
+                } else if s.playing || !s.running || s.track == nil {
                     pausePendingSince[p] = nil
-                } else {
-                    pausePendingSince[p] = now
-                    continue
                 }
-            } else if s.playing || !s.running || s.track == nil {
-                pausePendingSince[p] = nil
             }
             results[p] = s
         }
@@ -384,7 +410,7 @@ final class MusicBridge: ObservableObject {
                 let img = data.flatMap { NSImage(data: $0) }
                 completion(img)
             }
-        case .qqMusic, .netease:
+        case .qqMusic:
             let bundle = platform.bundleID
             mediaQueue.async {
                 var image: NSImage?
@@ -398,6 +424,30 @@ final class MusicBridge: ObservableObject {
                     image = img
                 }
                 DispatchQueue.main.async { completion(image) }
+            }
+        case .netease:
+            // 网易云 MediaRemote 封面只有 100x100, 先用公开接口取同一首歌的高清专辑封面;
+            // 匹配不到/网络失败再退回 MediaRemote 的低清图, 保证至少有图
+            Task { [weak self] in
+                if let hi = await NeteaseArtwork.highRes(track: track) {
+                    completion(hi)
+                    return
+                }
+                guard let self else { completion(nil); return }
+                let bundle = platform.bundleID
+                self.mediaQueue.async {
+                    var image: NSImage?
+                    if let data = snapshot.artworkData, let img = NSImage(data: data) { image = img }
+                    if image == nil, let r = MediaRemoteHelper.shared.query(bundleID: bundle, includeArtwork: true),
+                       r.hasInfo, let data = r.artworkData, !data.isEmpty,
+                       r.title == track.name,
+                       (track.artist.isEmpty || r.artist == track.artist),
+                       (snapshot.uniqueID == nil || snapshot.uniqueID!.isEmpty || r.trackIdentifier == snapshot.uniqueID || r.trackIdentifier.isEmpty),
+                       let img = NSImage(data: data) {
+                        image = img
+                    }
+                    DispatchQueue.main.async { completion(image) }
+                }
             }
         }
     }
@@ -448,14 +498,27 @@ final class MusicBridge: ObservableObject {
         else { sendMedia(.previousTrack, to: p) }
     }
 
+    /// 对 QQ音乐/网易云 记录用户刚点的目标播放状态, 同时更新本地快照, 避免轮询里的旧状态把界面弹回去
+    private func setOptimisticPlaying(_ p: MusicPlatform, _ value: Bool) {
+        if var snap = snapshots[p] {
+            snap.playing = value
+            snapshots[p] = snap
+        }
+        commandPlayState[p] = (value, Date())
+    }
+
     func togglePlay() {
         guard let p = activePlatform else { return }
         if !isRunning(p) { performFromMini(.playPause); return }
         basePosition = position
         baseTime = Date()
         playing.toggle()
-        if p.isScriptable { sendScript(p, "playpause") }
-        else { sendMedia(.togglePlayPause, to: p) }
+        if p.isScriptable {
+            sendScript(p, "playpause")
+        } else {
+            setOptimisticPlaying(p, playing)
+            sendMedia(.togglePlayPause, to: p)
+        }
     }
 
     func seek(to s: Double) {
@@ -505,9 +568,11 @@ final class MusicBridge: ObservableObject {
                 basePosition = position; baseTime = Date()
                 if playing {
                     playing = false
+                    setOptimisticPlaying(p, false)
                     sendMedia(.togglePlayPause, to: p)
                 } else {
                     playing = true
+                    setOptimisticPlaying(p, true)
                     sendMedia(.play, to: p)
                 }
             } else {
