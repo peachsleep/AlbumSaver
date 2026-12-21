@@ -71,38 +71,38 @@ def make_background(scale_out=2):
     """设计稿坐标系 620x420，先按 4x 绘制再缩到目标尺寸，保证边缘平滑"""
     S = 4
     W, H = 620 * S, 420 * S
-    bg = gradient_diag((W, H), (250, 248, 255), (237, 242, 255)).convert("RGBA")
+    bg = gradient_diag((W, H), (255, 250, 226), (255, 236, 178)).convert("RGBA")
 
     # 柔和色块
     bg.alpha_composite(soft_layer((W, H), [
-        (540 * S, 64 * S, 185 * S, (184, 178, 255, 110)),
-        (70 * S, 400 * S, 170 * S, (255, 214, 196, 95)),
-        (315 * S, 440 * S, 150 * S, (198, 227, 255, 85)),
-        (610 * S, 390 * S, 120 * S, (223, 214, 255, 85)),
+        (540 * S, 64 * S, 185 * S, (255, 214, 120, 115)),
+        (70 * S, 400 * S, 170 * S, (255, 226, 158, 105)),
+        (315 * S, 440 * S, 150 * S, (255, 244, 205, 95)),
+        (610 * S, 390 * S, 120 * S, (250, 204, 102, 85)),
     ], blur=64 * S))
 
     # 右侧淡淡的唱片圆环
     layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
     cx, cy = 516 * S, 208 * S
-    d.ellipse((cx - 138 * S, cy - 138 * S, cx + 138 * S, cy + 138 * S), fill=(255, 255, 255, 118))
-    for r, a in [(138, 52), (112, 36), (86, 30), (60, 24)]:
-        d.ellipse((cx - r * S, cy - r * S, cx + r * S, cy + r * S), outline=(133, 124, 235, a), width=max(2, int(1.4 * S)))
-    d.ellipse((cx - 15 * S, cy - 15 * S, cx + 15 * S, cy + 15 * S), fill=(108, 97, 232, 150))
-    d.ellipse((cx - 4 * S, cy - 4 * S, cx + 4 * S, cy + 4 * S), fill=(255, 255, 255, 210))
+    d.ellipse((cx - 138 * S, cy - 138 * S, cx + 138 * S, cy + 138 * S), fill=(255, 252, 238, 140))
+    for r, a in [(138, 95), (112, 62), (86, 52), (60, 42)]:
+        d.ellipse((cx - r * S, cy - r * S, cx + r * S, cy + r * S), outline=(214, 154, 44, a), width=max(2, int(1.4 * S)))
+    d.ellipse((cx - 15 * S, cy - 15 * S, cx + 15 * S, cy + 15 * S), fill=(212, 142, 28, 185))
+    d.ellipse((cx - 4 * S, cy - 4 * S, cx + 4 * S, cy + 4 * S), fill=(255, 255, 255, 230))
     bg.alpha_composite(layer)
 
     # 音符：右侧与角落点缀，中间偏左留给安装器文字
     notes = [
-        ("♫", 495, 100, 104, -7, (98, 88, 232), 226),
-        ("♪", 578, 236, 62, 8, (138, 123, 245), 200),
-        ("♬", 444, 336, 58, -5, (242, 155, 126), 226),
-        ("♩", 84, 342, 60, 10, (156, 144, 242), 190),
-        ("♪", 58, 74, 36, -12, (183, 174, 255), 210),
-        ("♫", 198, 60, 30, 6, (200, 194, 255), 225),
-        ("♪", 392, 388, 26, 12, (213, 207, 255), 230),
-        ("♩", 156, 394, 24, -8, (236, 178, 158), 200),
-        ("♪", 606, 356, 30, 10, (176, 168, 250), 200),
+        ("♫", 495, 100, 104, -7, (176, 106, 16), 220),
+        ("♪", 578, 236, 62, 8, (214, 146, 36), 200),
+        ("♬", 444, 336, 58, -5, (226, 160, 52), 215),
+        ("♩", 84, 342, 60, 10, (206, 138, 32), 185),
+        ("♪", 58, 74, 36, -12, (236, 178, 78), 215),
+        ("♫", 198, 60, 30, 6, (238, 186, 94), 225),
+        ("♪", 392, 388, 26, 12, (240, 192, 108), 230),
+        ("♩", 156, 394, 24, -8, (233, 176, 78), 205),
+        ("♪", 606, 356, 30, 10, (226, 164, 62), 200),
     ]
     art = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     for ch, x, y, sz, ang, col, a in notes:
@@ -113,11 +113,11 @@ def make_background(scale_out=2):
     dots = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     dd = ImageDraw.Draw(dots)
     for (x, y, r, col) in [
-        (420, 52, 4, (151, 141, 244, 180)),
-        (600, 128, 3, (242, 155, 126, 200)),
-        (48, 250, 3, (151, 141, 244, 150)),
-        (360, 322, 3, (255, 255, 255, 220)),
-        (520, 382, 4, (151, 141, 244, 150)),
+        (420, 52, 4, (226, 164, 62, 190)),
+        (600, 128, 3, (244, 196, 108, 210)),
+        (48, 250, 3, (226, 164, 62, 160)),
+        (360, 322, 3, (255, 255, 255, 230)),
+        (520, 382, 4, (226, 164, 62, 160)),
     ]:
         dd.ellipse(((x - r) * S, (y - r) * S, (x + r) * S, (y + r) * S), fill=col)
     bg.alpha_composite(dots)
@@ -133,6 +133,18 @@ def rounded_mask(size, box, radius, ss=4):
     d.rounded_rectangle([box[0] * ss, box[1] * ss, box[2] * ss, box[3] * ss], radius=radius * ss, fill=255)
     return m.resize(size, Image.LANCZOS)
 
+def sparkle(canvas, cx, cy, r, color, alpha=255):
+    """四角星闪光"""
+    layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    pts = []
+    for i in range(8):
+        ang = math.pi / 4 * i - math.pi / 2
+        rad = r if i % 2 == 0 else r * 0.27
+        pts.append((cx + math.cos(ang) * rad, cy + math.sin(ang) * rad))
+    d.polygon(pts, fill=color + (alpha,))
+    canvas.alpha_composite(layer)
+
 def make_icon():
     N = 1024
     SS = 2
@@ -145,35 +157,43 @@ def make_icon():
     md = ImageDraw.Draw(mask)
     md.rounded_rectangle(box, radius=radius, fill=255)
 
-    grad = gradient_diag((W, W), (124, 110, 255), (58, 46, 166)).convert("RGBA")
-    # 右上柔光 & 左下暖色
+    # 淡黄渐变底：奶油黄 -> 暖蜂蜜黄
+    grad = gradient_diag((W, W), (255, 247, 205), (255, 214, 116)).convert("RGBA")
+    # 右上柔光 & 左下暖光
     grad.alpha_composite(soft_layer((W, W), [
-        (W * 0.74, W * 0.24, W * 0.34, (255, 255, 255, 52)),
-        (W * 0.18, W * 0.86, W * 0.32, (255, 176, 146, 75)),
+        (W * 0.74, W * 0.22, W * 0.36, (255, 255, 255, 95)),
+        (W * 0.16, W * 0.86, W * 0.34, (255, 190, 104, 70)),
     ], blur=70 * SS))
 
-    # 白色大音符（带柔和阴影）
+    # 中央大音符（暖琥珀色 + 柔和底影）
     art = Image.new("RGBA", (W, W), (0, 0, 0, 0))
-    paste_glyph(art, "♫", W * 0.5, W * 0.505, 500 * SS, -6, (20, 14, 70), 120)
-    shadow = art.filter(ImageFilter.GaussianBlur(16 * SS))
+    paste_glyph(art, "♫", W * 0.49, W * 0.51, 470 * SS, -6, (150, 86, 6), 95)
+    shadow = art.filter(ImageFilter.GaussianBlur(18 * SS))
     clipped = Image.new("RGBA", (W, W), (0, 0, 0, 0))
-    clipped.paste(shadow, (0, 10 * SS), shadow)
+    clipped.paste(shadow, (0, 12 * SS), shadow)
     grad.alpha_composite(clipped)
 
     art2 = Image.new("RGBA", (W, W), (0, 0, 0, 0))
-    paste_glyph(art2, "♫", W * 0.5, W * 0.495, 500 * SS, -6, (255, 255, 255), 244)
+    paste_glyph(art2, "♫", W * 0.49, W * 0.495, 470 * SS, -6, (170, 100, 12), 250)
     grad.alpha_composite(art2)
 
-    # 小珊瑚色音符点缀
+    # 周边小音符点缀
     art3 = Image.new("RGBA", (W, W), (0, 0, 0, 0))
-    paste_glyph(art3, "♪", W * 0.73, W * 0.73, 170 * SS, 12, (255, 205, 185), 235)
+    paste_glyph(art3, "♬", W * 0.75, W * 0.245, 150 * SS, 10, (224, 150, 34), 230)
+    paste_glyph(art3, "♪", W * 0.755, W * 0.73, 165 * SS, 12, (198, 120, 18), 235)
+    paste_glyph(art3, "♩", W * 0.255, W * 0.735, 120 * SS, -10, (232, 166, 54), 225)
     grad.alpha_composite(art3)
+
+    # 闪光小星星，让画面更灵动
+    sparkle(grad, W * 0.28, W * 0.255, 46 * SS, (255, 255, 255), 235)
+    sparkle(grad, W * 0.70, W * 0.50, 28 * SS, (255, 252, 235), 220)
+    sparkle(grad, W * 0.22, W * 0.52, 20 * SS, (255, 255, 255), 190)
 
     # 顶部高光边
     rim = Image.new("RGBA", (W, W), (0, 0, 0, 0))
     rd = ImageDraw.Draw(rim)
     rd.rounded_rectangle((box[0] + 4 * SS, box[1] + 4 * SS, box[2] - 4 * SS, box[3] - 4 * SS),
-                         radius=radius - 4 * SS, outline=(255, 255, 255, 70), width=5 * SS)
+                         radius=radius - 4 * SS, outline=(255, 255, 255, 150), width=5 * SS)
     grad.alpha_composite(rim)
 
     icon = Image.new("RGBA", (W, W), (0, 0, 0, 0))
@@ -182,8 +202,8 @@ def make_icon():
     # 阴影（置于透明底上）
     shadow_mask = Image.new("L", (W, W), 0)
     smd = ImageDraw.Draw(shadow_mask)
-    smd.rounded_rectangle((box[0], box[1] + 14 * SS, box[2], box[3] + 14 * SS), radius=radius, fill=110)
-    sh = Image.new("RGBA", (W, W), (20, 16, 60, 0))
+    smd.rounded_rectangle((box[0], box[1] + 14 * SS, box[2], box[3] + 14 * SS), radius=radius, fill=105)
+    sh = Image.new("RGBA", (W, W), (96, 66, 18, 0))
     sh.putalpha(shadow_mask.filter(ImageFilter.GaussianBlur(18 * SS)))
     final = Image.new("RGBA", (W, W), (0, 0, 0, 0))
     final.alpha_composite(sh)
