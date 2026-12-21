@@ -39,6 +39,16 @@ enum ImageTools {
         return NSBitmapImageRep(cgImage: out).representation(using: .jpeg, properties: [.compressionFactor: 0.88])
     }
 
+    /// 居中裁成正方形(非正方形封面统一按中间裁切, 避免播放画面里出现长条/留白)
+    static func square(_ img: NSImage) -> NSImage {
+        guard let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return img }
+        let w = cg.width, h = cg.height
+        guard w > 0, h > 0, w != h else { return img }
+        let s = min(w, h)
+        guard let crop = cg.cropping(to: CGRect(x: (w - s) / 2, y: (h - s) / 2, width: s, height: s)) else { return img }
+        return NSImage(cgImage: crop, size: NSSize(width: s, height: s))
+    }
+
     /// 用 ImageIO 直接读缩略图, 避免把磁盘上的 600/1000px 大图整张解码进内存
     private static func thumbnail(_ src: CGImageSource, maxPixelSize: Int) -> NSImage? {
         let opts: [CFString: Any] = [

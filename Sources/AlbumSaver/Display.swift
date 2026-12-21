@@ -146,6 +146,14 @@ final class DisplayController: ObservableObject {
         Publishers.CombineLatest(m.$musicRunning, m.$playing)
             .sink { [weak self] _, _ in DispatchQueue.main.async { self?.evaluate() } }
             .store(in: &bag)
+        // 有/无歌词切换时画面整体平移, 单独的桌面控制条面板要同步做同样的位移动画
+        core.model.$centerStage
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] centered in
+                MainActor.assumeIsolated { self?.controls.animateCenterStage(centered) }
+            }
+            .store(in: &bag)
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.screensMaybeChanged() }
@@ -290,14 +298,18 @@ final class DisplayController: ObservableObject {
             if playing && !wasPlaying && !dismissed {
                 mini.hide()
                 show(.overlay)
-            } else if shown == .desktop {
-                hide()
-            }
-            if !playing && m.track != nil {
+            } else if playing {
+                if shown == .desktop { hide() }
+                if shown != .overlay && dismissed { mini.hide() }
+            } else if m.musicRunning, m.track != nil {
+                // 暂停/停止但平台仍在运行且有曲目: 关闭全屏后回到专辑封面墙(桌面层) + 左上角迷你条
+                show(.desktop)
                 showMini(music: m, from: nil, screen: controls.currentScreen)
-            } else if playing && shown != .overlay && dismissed {
-                mini.hide()
-            } else if !playing {
+            } else if m.track != nil {
+                if shown == .desktop { hide() }
+                showMini(music: m, from: nil, screen: controls.currentScreen)
+            } else {
+                if shown == .desktop { hide() }
                 mini.hide()
             }
         }
@@ -306,26 +318,20 @@ final class DisplayController: ObservableObject {
     /// 只在有曲目信息时显示左上角迷你条; 没有曲目则不出现
     private func showMini(music: MusicBridge, from: CGRect?, screen: NSScreen?) {
         guard music.track != nil else { mini.hide(); return }
-        mini.show(music: music, from: from, screen: screen) { [weak self] action in
-            self?.handleMiniAction(action)
+        mini.show(music: music, from: from, screen: screen) { [weak self] in
+            self?.openPausedOverlay()
         }
     }
 
-    private func handleMiniAction(_ action: MiniPlaybackAction) {
+    /// 点击暂停时的左上角悬浮条: 不展开小窗, 直接进入全屏(显示暂停中的曲目与播放控制);
+    /// 用户可以在里面继续播放/切歌, 或点左上角关闭/按 Esc 退出回到专辑封面墙
+    private func openPausedOverlay() {
         guard let core else { return }
-        dismissed = false
         let m = core.model.music
-        m.performFromMini(action)
-        // 如果平台没能在几秒内播放起来, 把迷你条重新显示出来, 避免无从操作
-        // (QQ音乐/网易云音乐如果是从关闭状态新启动, 冷启动可能更久一些)
-        let fallbackDelay: TimeInterval = (m.activePlatform?.isScriptable ?? true) ? 2.5 : 5.5
-        DispatchQueue.main.asyncAfter(deadline: .now() + fallbackDelay) { [weak self] in
-            guard let self, let core = self.core, !self.shuttingDown else { return }
-            let m = core.model.music
-            if !m.playing, self.shown != .overlay, self.mode != .off, m.track != nil {
-                self.showMini(music: m, from: nil, screen: self.controls.currentScreen)
-            }
-        }
+        guard m.track != nil else { return }
+        mini.hide()
+        dismissed = false
+        show(.overlay)
     }
 
     func showOverlayNow() { show(.overlay) }

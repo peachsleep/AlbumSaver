@@ -36,6 +36,11 @@ final class MusicBridge: ObservableObject {
     private var snapshots: [MusicPlatform: PlatformSnapshot] = [:]
     private var focusPlatform: MusicPlatform?
     private var pollDebounce: DispatchWorkItem?
+    /// 切歌瞬间 QQ音乐/网易云 可能短暂清空正在播放信息或返回一次暂停: 记录起始时间做延迟确认, 避免界面闪回封面墙
+    private var missingSince: [MusicPlatform: Date] = [:]
+    private var pausePendingSince: [MusicPlatform: Date] = [:]
+    private let missingGrace: TimeInterval = 5.0
+    private let pauseConfirmGrace: TimeInterval = 1.3
 
     // 各平台封面内存缓存
     private var artCache: [String: NSImage] = [:]
@@ -75,6 +80,12 @@ final class MusicBridge: ObservableObject {
         }.store(in: &bag)
 
         poll()
+        // 如果 QQ音乐/网易云 正在运行, 提前把 perl helper 拉起来, 避免第一轮轮询因进程冷启动超时
+        if NSWorkspace.shared.runningApplications.contains(where: {
+            $0.bundleIdentifier == MusicPlatform.qqMusic.bundleID || $0.bundleIdentifier == MusicPlatform.netease.bundleID
+        }) {
+            DispatchQueue.global(qos: .userInitiated).async { MediaRemoteHelper.shared.warmUp() }
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.poll() }
         }
@@ -158,9 +169,43 @@ final class MusicBridge: ObservableObject {
         pollInFlight = false
         guard generation == pollGeneration else { return }
         if !ready { ready = true }
-        let data = collector.take()
+        let raw = collector.take()
+        var results: [MusicPlatform: PlatformSnapshot] = [:]
+        let now = Date()
+        for (p, rawSnap) in raw.results {
+            let s = rawSnap
+            let old = snapshots[p]
+            // ① 曲目信息暂时缺失(切歌清空/查询超时): 5 秒内沿用上一首的播放中状态, 超时才回退到"未播放"画面
+            if s.running, s.track == nil {
+                if !p.isScriptable, let o = old, o.running, o.track != nil, o.playing {
+                    let since = missingSince[p] ?? now
+                    missingSince[p] = since
+                    if now.timeIntervalSince(since) < missingGrace { continue }
+                }
+                missingSince[p] = nil
+            } else {
+                missingSince[p] = nil
+            }
+            // ② 播放中短暂返回"暂停"(切歌瞬间): 延迟确认, 持续超过 pauseConfirmGrace 才真的当作暂停
+            if !p.isScriptable, s.running, !s.playing, let t = s.track, !t.name.isEmpty,
+               let o = old, o.running, o.playing, o.track != nil {
+                if let since = pausePendingSince[p] {
+                    if now.timeIntervalSince(since) < pauseConfirmGrace {
+                        pausePendingSince[p] = since
+                        continue
+                    }
+                    pausePendingSince[p] = nil
+                } else {
+                    pausePendingSince[p] = now
+                    continue
+                }
+            } else if s.playing || !s.running || s.track == nil {
+                pausePendingSince[p] = nil
+            }
+            results[p] = s
+        }
         var startedPlaying: [MusicPlatform] = []
-        for (p, s) in data.results {
+        for (p, s) in results {
             let old = snapshots[p]
             snapshots[p] = s
             // 新开始播放/切歌的平台优先显示; 多个同时开始则按设置顺序挑一个
@@ -172,7 +217,7 @@ final class MusicBridge: ObservableObject {
         if let p = settings.order.first(where: { startedPlaying.contains($0) }) {
             focusPlatform = p
         }
-        if let v = data.volume, !adjustingVolume, abs(v - volume) > 0.01 {
+        if let v = raw.volume, !adjustingVolume, abs(v - volume) > 0.01 {
             volume = v
         }
         reevaluateSelection()
@@ -272,9 +317,11 @@ final class MusicBridge: ObservableObject {
             self.artInFlight.remove(key)
             if let img {
                 self.artAttempts[key] = nil
-                self.storeArtwork(img, for: key)
+                // 非正方形的专辑封面统一居中裁成正方形, 播放画面/小窗里都不会出现长条或留白
+                let squared = ImageTools.square(img)
+                self.storeArtwork(squared, for: key)
                 if self.artDesiredKey == key {
-                    self.artwork = img
+                    self.artwork = squared
                     self.artworkKey = key
                 }
             } else {
@@ -391,18 +438,21 @@ final class MusicBridge: ObservableObject {
 
     func next() {
         guard let p = activePlatform else { return }
+        if !isRunning(p) { performFromMini(.next); return }
         if p.isScriptable { sendScript(p, "next track") }
         else { sendMedia(.nextTrack, to: p) }
     }
 
     func previous() {
         guard let p = activePlatform else { return }
+        if !isRunning(p) { performFromMini(.previous); return }
         if p.isScriptable { sendScript(p, "previous track") }
         else { sendMedia(.previousTrack, to: p) }
     }
 
     func togglePlay() {
         guard let p = activePlatform else { return }
+        if !isRunning(p) { performFromMini(.playPause); return }
         basePosition = position
         baseTime = Date()
         playing.toggle()

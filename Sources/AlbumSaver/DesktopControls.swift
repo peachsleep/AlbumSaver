@@ -27,6 +27,9 @@ final class DesktopControls {
     private let state = ControlState()
     private let restAlpha: CGFloat = 0.38
     private var lastFrame: CGRect?
+    /// 歌词出现/消失时画面整体平移(centerStage): 控制条面板自己按同样的时长和缓动做位移动画
+    private var shiftingUntil: Date?
+    private var latestReportedFrame: CGRect?
     var onFullscreen: () -> Void = {}
     /// 当前(或最后一次)控制条在屏幕里的位置与所在屏幕(用于关闭/暂停 Music 后把进度条滑到左上角)
     var currentFrame: CGRect? { (shown ? panel?.frame : nil) ?? lastFrame }
@@ -47,6 +50,8 @@ final class DesktopControls {
     private func teardown() {
         timer?.invalidate(); timer = nil
         active = false; shown = false; enterTime = nil
+        shiftingUntil = nil
+        latestReportedFrame = nil
         state.interacting = false
         guard let p = panel else { return }
         panel = nil
@@ -83,6 +88,30 @@ final class DesktopControls {
         return p
     }
 
+    /// 与 NowPlayingView 里 0.8s easeInOut 的 centerStage 平移动画同步, 让单独面板绘制的控制条和画面一起移动
+    func animateCenterStage(_ centered: Bool) {
+        guard let p = panel, shown, p.frame.width > 10 else { return }
+        let scale = p.frame.width / Self.designSize.width
+        let dx = (centered ? 290 : -290) * scale
+        let target = p.frame.offsetBy(dx: dx, dy: 0)
+        shiftingUntil = Date().addingTimeInterval(0.82)
+        latestReportedFrame = nil
+        NSAnimationContext.runAnimationGroup { c in
+            c.duration = 0.8
+            c.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            p.animator().setFrame(target, display: true)
+        } completionHandler: { [weak self] in
+            Task { @MainActor in
+                guard let self, let p = self.panel, self.shown else { return }
+                self.shiftingUntil = nil
+                // 正常情况下动画终点与 SwiftUI 画面对齐; 只有两者偏差明显时才用实际布局位置校正
+                if let reported = self.latestReportedFrame, abs(reported.midX - p.frame.midX) > 8 {
+                    p.setFrame(reported, display: true)
+                }
+            }
+        }
+    }
+
     /// 由画面报告歌名右侧占位区在屏幕里的位置(左上角原点); nil 表示当前不显示歌名(封面墙)
     func update(_ f: CGRect?) {
         guard let core, let screen else { return }
@@ -92,11 +121,19 @@ final class DesktopControls {
         }
         let p = panel ?? makePanel(core: core)
         let r = NSRect(x: screen.frame.minX + f.minX, y: screen.frame.maxY - f.maxY, width: f.width, height: f.height)
+        state.scale = f.width / Self.designSize.width
+        if let until = shiftingUntil, Date() < until {
+            // 平移动画进行中: 忽略布局回调里的中间帧, 由上面的 NSAnimationContext 驱动, 完成后不再重复用中间帧改位置
+            latestReportedFrame = r
+            lastFrame = r
+            return
+        }
+        shiftingUntil = nil
         let movedFar = lastFrame.map { abs($0.midX - r.midX) > 40 } ?? false
         lastFrame = r
         if p.frame != r {
             if shown, movedFar, p.alphaValue > 0.01 {
-                // 歌词出现/消失时整个画面在做 0.8s 平移, 桌面控制条面板跟着平滑移动
+                // 兜底: 没有收到 centerStage 通知但画面帧位置大幅变化时, 控制条面板跟着平滑移动
                 NSAnimationContext.runAnimationGroup { c in
                     c.duration = 0.8
                     c.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -106,7 +143,6 @@ final class DesktopControls {
                 p.setFrame(r, display: true)
             }
         }
-        state.scale = f.width / Self.designSize.width
         if !shown {
             shown = true
             active = false; enterTime = nil
@@ -123,6 +159,8 @@ final class DesktopControls {
         guard shown || panel != nil else { return }
         timer?.invalidate(); timer = nil
         active = false; shown = false; enterTime = nil
+        shiftingUntil = nil
+        latestReportedFrame = nil
         state.interacting = false
         guard let p = panel else { return }
         panel = nil

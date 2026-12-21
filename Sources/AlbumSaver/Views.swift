@@ -226,17 +226,20 @@ struct NowPlayingView: View {
         let lw: CGFloat = 500
         return HStack(alignment: .center, spacing: 80) {
             VStack(alignment: .leading, spacing: 24) {
-                ZStack(alignment: .leading) {
+                // 封面统一放在 520x520 正方形里居中显示; 非正方形封面按中间裁切铺满, 不再出现长条/偏向一侧
+                ZStack(alignment: .center) {
                     if let img = music.artwork {
-                        Image(nsImage: img).resizable().aspectRatio(contentMode: .fit)
+                        Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
+                            .frame(width: 520, height: 520)
+                            .clipped()
                             .clipShape(RoundedRectangle(cornerRadius: 14))
                             .shadow(color: .black.opacity(0.5), radius: 40, y: 20)
                             .id(music.artworkKey)
                             .transition(.opacity)
                     }
                 }
-                .animation(.easeInOut(duration: 1.5), value: music.artworkKey)
-                .frame(width: 520, height: 520, alignment: .leading)
+                .animation(.easeInOut(duration: 0.55), value: music.artworkKey)
+                .frame(width: 520, height: 520, alignment: .center)
                 .background(GeometryReader { g in Color.clear.onAppear { NSLog("AS frame cover \(g.frame(in: .global)) content=\(Int(width))x\(Int(height))") } })
                 VStack(spacing: 4) {
                     Text(music.track?.name ?? "未在播放")

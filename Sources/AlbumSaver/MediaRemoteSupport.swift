@@ -123,6 +123,15 @@ final class MediaRemoteHelper: @unchecked Sendable {
         }
     }
 
+    /// 提前拉起 perl helper 并等它完成加载, 避免第一次查询卡在冷启动
+    func warmUp() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard ensureStartedLocked() else { return }
+        do { try inPipe?.fileHandleForWriting.write(contentsOf: Data("ping\n".utf8)) } catch { stopLocked(); return }
+        _ = readLineLocked(timeout: 3.0)
+    }
+
     /// 同步查询(调用方在后台队列); 返回 nil 表示 helper 不可用/超时
     func query(bundleID: String, includeArtwork: Bool, timeout: TimeInterval? = nil) -> RemoteNowPlaying? {
         guard !bundleID.isEmpty else { return nil }
@@ -136,7 +145,7 @@ final class MediaRemoteHelper: @unchecked Sendable {
             stopLocked()
             return nil
         }
-        let limit = timeout ?? (includeArtwork ? 2.2 : 1.2)
+        let limit = timeout ?? (includeArtwork ? 2.2 : 1.5)
         guard let line = readLineLocked(timeout: limit) else {
             stopLocked()
             return nil
