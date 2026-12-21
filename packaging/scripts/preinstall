@@ -1,0 +1,8 @@
+#!/bin/bash
+# 安装/升级前先让正在运行的旧版本正常退出（它会还原自己替换过的桌面壁纸），避免旧进程残留
+pkill -TERM -x AlbumSaver >/dev/null 2>&1 || true
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    pgrep -x AlbumSaver >/dev/null 2>&1 || break
+    sleep 0.5
+done
+exit 0

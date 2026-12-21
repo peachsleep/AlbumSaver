@@ -6,6 +6,7 @@ cd "$(dirname "$0")"
 swift build -c release --disable-sandbox --triple arm64-apple-macosx15.0
 swift build -c release --disable-sandbox --triple x86_64-apple-macosx15.0
 
+VERSION="1.0.0"
 APP=build/AlbumSaver.app
 rm -rf $APP
 mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
@@ -19,6 +20,7 @@ clang -bundle -fobjc-arc -arch arm64 -arch x86_64 \
   -framework Foundation -framework AppKit -framework CoreFoundation \
   Sources/MediaRemoteHelper/mrhelper.m -o $APP/Contents/Resources/libMRRead.bundle
 cp Sources/MediaRemoteHelper/mrhelper.pl $APP/Contents/Resources/
+cp packaging/AppIcon.icns $APP/Contents/Resources/AppIcon.icns
 
 cat > $APP/Contents/Info.plist <<P
 <?xml version="1.0" encoding="UTF-8"?>
@@ -26,9 +28,15 @@ cat > $APP/Contents/Info.plist <<P
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>local.albumsaver</string>
 <key>CFBundleName</key><string>AlbumSaver</string>
+<key>CFBundleDisplayName</key><string>AlbumSaver</string>
 <key>CFBundleExecutable</key><string>AlbumSaver</string>
 <key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>$VERSION</string>
+<key>CFBundleVersion</key><string>$VERSION</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
+<key>LSApplicationCategoryType</key><string>public.app-category.music</string>
+<key>NSHumanReadableCopyright</key><string>Copyright © 2026 AlbumSaver</string>
 <key>NSAppleEventsUsageDescription</key><string>读取并控制音乐软件正在播放的曲目、封面与播放状态</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>LSUIElement</key><true/>
