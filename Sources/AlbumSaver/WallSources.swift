@@ -83,7 +83,9 @@ final class WallSettings: ObservableObject {
 
     /// 哪些来源因"当前只有一个平台在线且正在播放"而被提升(可给予更多封面配额)
     static func boostedSources(activePlatform: MusicPlatform?, running: Set<MusicPlatform>) -> Set<WallSource> {
-        guard running.count <= 1, let active = activePlatform else { return [] }
+        // 只有"仅一个平台在线, 且它正是当前活跃平台"时才提升; 若活跃平台已经退出(activePlatform 还停留在旧值),
+        // 不能把已退出的平台提到前面, 应按默认排序展示剩下的在线平台/默认来源
+        guard running.count <= 1, let active = activePlatform, running.contains(active) else { return [] }
         switch active {
         case .appleMusic: return [.appleRecent, .appleLibrary]
         case .qqMusic: return [.qqMusic]
