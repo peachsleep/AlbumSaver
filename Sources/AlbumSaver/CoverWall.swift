@@ -6,6 +6,8 @@ final class WallModel: ObservableObject {
     @Published var covers: [Cover] = []
     @Published var loading = false
     private let lib = CoverLibrary()
+    private var loadTask: Task<Void, Never>?
+    private var loadGeneration = 0
 
     func loadIfNeeded() {
         guard covers.isEmpty, !loading else { return }
@@ -15,17 +17,39 @@ final class WallModel: ObservableObject {
     func reload() {
         guard !loading else { return }
         loading = true
+        loadGeneration += 1
+        let gen = loadGeneration
+        loadTask?.cancel()
         NSLog("AS wall reload begin")
-        Task {
-            // 先显示上传图和已缓存的，再逐步补齐
+        loadTask = Task { [weak self] in
+            guard let self else { return }
+            // 先立即显示磁盘里已有的缩略图, 再在后台补齐; 未打开封面墙时不触发任何加载
+            let quick = await lib.loadQuick(limit: 48)
+            if Task.isCancelled || self.loadGeneration != gen { return }
+            if !quick.isEmpty { self.covers = quick }
             let cs = await lib.load()
+            if Task.isCancelled || self.loadGeneration != gen { return }
             self.covers = cs
             NSLog("AS wall loaded \(cs.count) covers; by source: \(Dictionary(grouping: cs, by: \.source).mapValues(\.count))")
             self.loading = false
+            self.loadTask = nil
         }
     }
+
+    /// 取消正在进行的封面加载/下载(例如退出 App 时)
+    func cancelLoading() {
+        loadGeneration += 1
+        loadTask?.cancel()
+        loadTask = nil
+        loading = false
+    }
+
     func importImages(_ urls: [URL]) {
-        Task { _ = await lib.importImages(urls); self.loading = false; self.reload() }
+        Task {
+            _ = await lib.importImages(urls)
+            self.cancelLoading()
+            self.reload()
+        }
     }
 }
 

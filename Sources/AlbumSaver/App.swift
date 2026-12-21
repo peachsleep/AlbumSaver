@@ -1,6 +1,5 @@
 import SwiftUI
 import AppKit
-import ServiceManagement
 
 struct RootView: View {
     @ObservedObject var model: Model
@@ -62,28 +61,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { false }
 }
 
+/// 菜单栏只放快捷操作; 所有设置项统一在主窗口的齿轮设置页里, 避免两处重复维护
 struct MenuContent: View {
     @ObservedObject var display: DisplayController
-    @State private var loginItem = SMAppService.mainApp.status == .enabled
     var body: some View {
         let core = Core.shared
         Button("打开主窗口") { core.showMainWindow() }
-        Button("立即启动全屏屏保") { display.showOverlayNow() }
-        Divider()
-        Picker("Music 播放时", selection: Binding(get: { display.mode }, set: { display.modeRaw = $0.rawValue; display.modeChanged() })) {
-            ForEach(DisplayMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-        }
-        Toggle("菜单栏跟随画面变色(会替换桌面壁纸,关闭后还原)", isOn: Binding(get: { display.tintMenuBar }, set: { display.tintMenuBar = $0; display.syncTint() }))
-        Toggle("空闲时自动全屏", isOn: display.$autoSaver)
-        Picker("空闲时间", selection: display.$idleMinutes) {
-            ForEach([1, 2, 5, 10, 15, 30], id: \.self) { Text("\($0) 分钟").tag($0) }
-        }
-        Toggle("启动时打开主窗口", isOn: display.$openMainOnLaunch)
-        Toggle("开机自动运行(不用手动打开 App, 播放音乐就自动显示)", isOn: Binding(get: { loginItem }, set: { on in
-            do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
-            catch { NSLog("AS login item error: \(error)") }
-            loginItem = SMAppService.mainApp.status == .enabled
-        }))
+        Button("设置…") { core.showSettings() }
+        Button("立即全屏") { display.showOverlayNow() }
         Divider()
         Button("导入图片…") {
             let p = NSOpenPanel()

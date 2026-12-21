@@ -21,12 +21,19 @@ final class SaverWindow: NSWindow {
     }
 }
 
+/// 设置页展示状态; 菜单栏的“设置…”和主窗口齿轮共用同一个入口
+@MainActor
+final class SettingsRouter: ObservableObject {
+    @Published var isPresented = false
+}
+
 @MainActor
 final class Core {
     static let shared = Core()
     let model = Model()
     let wall = WallModel()
     let display = DisplayController()
+    let settings = SettingsRouter()
     private var started = false
     private var mainWindow: NSWindow?
     func showMainWindow() {
@@ -41,17 +48,24 @@ final class Core {
             w.backgroundColor = .black
             w.contentView = NSHostingView(rootView: ZStack(alignment: .topTrailing) {
                 RootView(model: model, music: model.music, wall: wall)
-                SettingsButton(display: display, wall: wall)
+                SettingsButton(display: display, wall: wall, router: settings)
             })
             w.center()
             mainWindow = w
-            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
+            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
                 NSApp.setActivationPolicy(.accessory)
+                Task { @MainActor in self?.settings.isPresented = false }
             }
         }
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         mainWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    /// 菜单栏“设置…”入口: 打开主窗口并弹出设置页
+    func showSettings() {
+        showMainWindow()
+        DispatchQueue.main.async { self.settings.isPresented = true }
     }
 
     func start() {
@@ -139,6 +153,7 @@ final class DisplayController: ObservableObject {
         shutdownCompletions = [completion]
         let hasWindows = !windows.isEmpty
         controls.detach()
+        core?.wall.cancelLoading()
         removeMonitors()
         cursorTimer?.invalidate(); cursorTimer = nil
         if cursorHidden { NSCursor.unhide(); cursorHidden = false }

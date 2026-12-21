@@ -17,6 +17,8 @@ enum Dirs {
     }
     static let covers = make(.cachesDirectory, "covers")
     static let uploads = make(.applicationSupportDirectory, "uploads")
+    /// Apple 榜单列表的本地缓存(24 小时有效, 避免每次启动都请求)
+    static let chartList = make(.cachesDirectory, "charts").appendingPathComponent("list.json")
     static func fileName(_ key: String) -> String {
         Data(key.utf8).base64EncodedString().replacingOccurrences(of: "/", with: "_").prefix(100) + ".jpg"
     }
@@ -60,7 +62,44 @@ enum ImageTools {
     }
 }
 
+private struct ChartItem: Codable {
+    let id: String
+    let art: String
+}
+
+private struct ChartListEntry: Codable {
+    let fetchedAt: Double
+    let items: [ChartItem]
+}
+
 actor CoverLibrary {
+    static let chartTTL: TimeInterval = 24 * 3600
+
+    /// 立即显示用: 上传图 + 磁盘缓存里最近的缩略图; 不联网、不调用 AppleScript
+    func loadQuick(limit: Int = 48) async -> [Cover] {
+        var out: [Cover] = []
+        var seen = Set<String>()
+        func add(_ c: Cover) {
+            if out.count < limit, seen.insert(c.id).inserted { out.append(c) }
+        }
+        for c in await uploads() { add(c) }
+        guard out.count < limit else { return out }
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey]
+        let files = (try? FileManager.default.contentsOfDirectory(at: Dirs.covers, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles])) ?? []
+        let sorted = files.filter { $0.pathExtension == "jpg" }.sorted { a, b in
+            let da = (try? a.resourceValues(forKeys: keys).contentModificationDate) ?? .distantPast
+            let db = (try? b.resourceValues(forKeys: keys).contentModificationDate) ?? .distantPast
+            return da > db
+        }
+        for f in sorted {
+            if Task.isCancelled || out.count >= limit { break }
+            if let img = ImageTools.thumbnail(url: f, maxPixelSize: 240) {
+                add(Cover(id: "cache:" + f.lastPathComponent, image: img, source: 1))
+            }
+        }
+        return out
+    }
+
     /// 返回按优先级、去重后的封面; 总数不足 minCount 时用榜单补齐, 最多 maxCount 张
     func load(minCount: Int = 36, maxCount: Int = 120) async -> [Cover] {
         var out: [Cover] = []
@@ -69,8 +108,11 @@ actor CoverLibrary {
             for c in cs where out.count < maxCount && seen.insert(c.id).inserted { out.append(c) }
         }
         add(await uploads())
+        if Task.isCancelled { return out }
         if out.count < maxCount { add(await fromMusic(recent: true, limit: maxCount - out.count)) }
+        if Task.isCancelled { return out }
         if out.count < maxCount { add(await fromMusic(recent: false, limit: maxCount - out.count)) }
+        if Task.isCancelled { return out }
         if out.count < minCount { add(await charts(limit: minCount - out.count)) }
         return out
     }
@@ -123,7 +165,7 @@ actor CoverLibrary {
         var covers: [Cover] = []
         var got = Set<String>()
         for a in albums.prefix(recent ? 60 : 150) {
-            if covers.count >= limit { break }
+            if Task.isCancelled || covers.count >= limit { break }
             if got.contains(a.key) { continue }
             let f = Dirs.covers.appendingPathComponent(Dirs.fileName(a.key))
             if let img = ImageTools.thumbnail(url: f, maxPixelSize: 240) {
@@ -148,31 +190,110 @@ actor CoverLibrary {
         return covers
     }
 
-    /// Apple 公开榜单(只取两个地区, 用于本地封面不足时补齐)
+    /// Apple 公开榜单(只取 cn/us 两个地区, 用于本地封面不足时补齐)
+    /// 榜单列表本地缓存 24 小时; 图片缺失时最多同时下载 4 张, 支持任务取消
     func charts(limit: Int = 36) async -> [Cover] {
+        guard limit > 0 else { return [] }
         var covers: [Cover] = []
-        outer: for region in ["cn", "us"] {
-            guard let url = URL(string: "https://rss.marketingtools.apple.com/api/v2/\(region)/music/most-played/50/albums.json"),
-                  let (data, _) = try? await URLSession.shared.data(from: url),
-                  let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let res = (j["feed"] as? [String: Any])?["results"] as? [[String: Any]] else { continue }
-            for r in res.prefix(25) {
-                if covers.count >= limit { break outer }
-                guard let id = r["id"] as? String, var art = r["artworkUrl100"] as? String else { continue }
-                art = art.replacingOccurrences(of: "100x100bb", with: "600x600bb")
-                let f = Dirs.covers.appendingPathComponent(Dirs.fileName("chart:" + id))
+        for region in ["cn", "us"] {
+            if Task.isCancelled || covers.count >= limit { break }
+            let items = await chartItems(region: region)
+            var cached: [Cover] = []
+            var missing: [ChartItem] = []
+            for item in items.prefix(25) {
+                if Task.isCancelled { break }
+                let f = Dirs.covers.appendingPathComponent(Dirs.fileName("chart:" + item.id))
                 if let img = ImageTools.thumbnail(url: f, maxPixelSize: 240) {
-                    covers.append(Cover(id: "chart:" + id, image: img, source: 2)); continue
+                    cached.append(Cover(id: "chart:" + item.id, image: img, source: 2))
+                } else {
+                    missing.append(item)
                 }
-                guard let u = URL(string: art), let (d, _) = try? await URLSession.shared.data(from: u),
-                      let img = NSImage(data: d), let jpg = ImageTools.squareJPEG(img, size: 600) else { continue }
-                try? jpg.write(to: f)
-                if let sq = ImageTools.thumbnail(data: jpg, maxPixelSize: 240) {
-                    covers.append(Cover(id: "chart:" + id, image: sq, source: 2))
-                }
+            }
+            let needCached = limit - covers.count
+            covers.append(contentsOf: cached.prefix(needCached))
+            let need = limit - covers.count
+            if need > 0, !missing.isEmpty {
+                let downloaded = await Self.downloadChartCovers(Array(missing.prefix(need)), limit: need)
+                covers.append(contentsOf: downloaded)
             }
         }
         return covers
+    }
+
+    private func chartItems(region: String) async -> [ChartItem] {
+        let cache = loadChartCache()
+        if let e = cache[region], !e.items.isEmpty,
+           Date().timeIntervalSince1970 - e.fetchedAt < Self.chartTTL {
+            return e.items
+        }
+        var items: [ChartItem] = []
+        if let url = URL(string: "https://rss.marketingtools.apple.com/api/v2/\(region)/music/most-played/50/albums.json") {
+            var req = URLRequest(url: url, timeoutInterval: 8)
+            req.setValue("AlbumSaver/0.1 (personal use)", forHTTPHeaderField: "User-Agent")
+            if let (data, _) = try? await URLSession.shared.data(for: req),
+               let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let res = (j["feed"] as? [String: Any])?["results"] as? [[String: Any]] {
+                for r in res {
+                    guard let id = r["id"] as? String, var art = r["artworkUrl100"] as? String else { continue }
+                    art = art.replacingOccurrences(of: "100x100bb", with: "600x600bb")
+                    items.append(ChartItem(id: id, art: art))
+                }
+            }
+        }
+        // 请求失败时退回过期缓存, 不阻塞封面墙
+        if items.isEmpty { return cache[region]?.items ?? [] }
+        var all = cache
+        all[region] = ChartListEntry(fetchedAt: Date().timeIntervalSince1970, items: items)
+        if let d = try? JSONEncoder().encode(all) {
+            try? d.write(to: Dirs.chartList, options: .atomic)
+        }
+        return items
+    }
+
+    private func loadChartCache() -> [String: ChartListEntry] {
+        guard let d = try? Data(contentsOf: Dirs.chartList),
+              let m = try? JSONDecoder().decode([String: ChartListEntry].self, from: d) else { return [:] }
+        return m
+    }
+
+    private nonisolated static func downloadChartCovers(_ items: [ChartItem], limit: Int) async -> [Cover] {
+        var result: [Cover] = []
+        let batchSize = 4
+        var index = 0
+        while index < items.count && result.count < limit && !Task.isCancelled {
+            let end = min(index + batchSize, items.count)
+            let batch = Array(items[index..<end])
+            index = end
+            let got: [(Int, Cover)] = await withTaskGroup(of: (Int, Cover?).self) { group in
+                for (i, item) in batch.enumerated() {
+                    group.addTask {
+                        let c = await downloadChartCover(item)
+                        return (i, c)
+                    }
+                }
+                var pairs: [(Int, Cover)] = []
+                for await (i, c) in group { if let c { pairs.append((i, c)) } }
+                return pairs
+            }
+            for (_, c) in got.sorted(by: { $0.0 < $1.0 }) {
+                if result.count >= limit { break }
+                result.append(c)
+            }
+        }
+        return result
+    }
+
+    private nonisolated static func downloadChartCover(_ item: ChartItem) async -> Cover? {
+        guard !Task.isCancelled, let u = URL(string: item.art) else { return nil }
+        var req = URLRequest(url: u, timeoutInterval: 12)
+        req.setValue("AlbumSaver/0.1 (personal use)", forHTTPHeaderField: "User-Agent")
+        guard let (d, _) = try? await URLSession.shared.data(for: req),
+              !Task.isCancelled,
+              let img = NSImage(data: d), let jpg = ImageTools.squareJPEG(img, size: 600) else { return nil }
+        let f = Dirs.covers.appendingPathComponent(Dirs.fileName("chart:" + item.id))
+        try? jpg.write(to: f, options: .atomic)
+        guard let sq = ImageTools.thumbnail(data: jpg, maxPixelSize: 240) else { return nil }
+        return Cover(id: "chart:" + item.id, image: sq, source: 2)
     }
 
     /// 导入图片: 居中裁成正方形，缩放到 1000x1000 保存

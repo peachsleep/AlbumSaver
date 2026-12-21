@@ -6,6 +6,7 @@ struct SettingsView: View {
     @ObservedObject var wall: WallModel
     @State private var loginItem = SMAppService.mainApp.status == .enabled
     @State private var loginNote = ""
+    @AppStorage(LyricsSettings.allowUnofficialKey) private var allowUnofficialLyrics = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -41,6 +42,15 @@ struct SettingsView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
             }
 
+            GroupBox("歌词") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle("允许使用非官方歌词源（网易云）", isOn: $allowUnofficialLyrics)
+                    Text("默认关闭，仅使用 LRCLIB 公开接口。开启后会把歌名和歌手名发送到 music.163.com（不发送账号信息），用于补充部分中日韩歌曲歌词；该接口非官方，可能随时失效。")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
+            }
+
             HStack {
                 Button("立即全屏") { display.showOverlayNow() }
                 Button("导入图片…") {
@@ -61,18 +71,18 @@ struct SettingsView: View {
 struct SettingsButton: View {
     @ObservedObject var display: DisplayController
     @ObservedObject var wall: WallModel
-    @State private var show = false
+    @ObservedObject var router: SettingsRouter
     @State private var hover = false
     var body: some View {
-        Button { show.toggle() } label: {
+        Button { router.isPresented.toggle() } label: {
             Image(systemName: "gearshape.fill").font(.system(size: 16)).foregroundStyle(.white)
                 .padding(10).background(Circle().fill(.black.opacity(hover ? 0.5 : 0.25)))
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
-        .opacity(hover || show ? 1 : 0.5)
+        .opacity(hover || router.isPresented ? 1 : 0.5)
         .animation(.easeOut(duration: 0.2), value: hover)
-        .popover(isPresented: $show, arrowEdge: .bottom) { SettingsView(display: display, wall: wall) }
+        .popover(isPresented: $router.isPresented, arrowEdge: .bottom) { SettingsView(display: display, wall: wall) }
         .padding(16)
         .help("设置")
     }
