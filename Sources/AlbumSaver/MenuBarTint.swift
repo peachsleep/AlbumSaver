@@ -112,94 +112,145 @@ final class MenuBarTint {
         return name
     }
 
-    /// 在所有 Space 中取最新的一张染色桌面配置作为模板
-    private func tintedDesktopTemplate() -> [String: Any]? {
-        guard let d = readIndex(), let spaces = d["Spaces"] as? [String: Any] else { return nil }
-        var best: (name: String, desktop: [String: Any])?
-        func consider(_ des: [String: Any]) {
-            guard let n = Self.tintFileIn(des) else { return }
-            if best == nil || n > best!.name { best = (n, des) }
-        }
-        for (_, raw) in spaces {
-            guard let s = raw as? [String: Any] else { continue }
-            if let disps = s["Displays"] as? [String: Any] {
-                for (_, rawD) in disps {
-                    if let dv = rawD as? [String: Any], let des = dv["Desktop"] as? [String: Any] { consider(des) }
+    /// 收集配置里所有真正保存桌面壁纸的位置: 每个 Space 的 Default / Displays、顶层 Displays、SystemDefault。
+    /// 系统在锁屏/解锁、切换 Space、新建 Space 时可能只改写其中某一处。
+    private static func collectDesktops(_ d: [String: Any]) -> [[String: Any]] {
+        var out: [[String: Any]] = []
+        if let spaces = d["Spaces"] as? [String: Any] {
+            for (_, raw) in spaces {
+                guard let s = raw as? [String: Any] else { continue }
+                if let def = s["Default"] as? [String: Any], let des = def["Desktop"] as? [String: Any] { out.append(des) }
+                if let disps = s["Displays"] as? [String: Any] {
+                    for (_, rawD) in disps {
+                        if let dv = rawD as? [String: Any], let des = dv["Desktop"] as? [String: Any] { out.append(des) }
+                    }
                 }
             }
-            if let def = s["Default"] as? [String: Any], let des = def["Desktop"] as? [String: Any] { consider(des) }
+        }
+        if let disps = d["Displays"] as? [String: Any] {
+            for (_, rawD) in disps {
+                if let dv = rawD as? [String: Any], let des = dv["Desktop"] as? [String: Any] { out.append(des) }
+            }
+        }
+        if let sd = d["SystemDefault"] as? [String: Any], let des = sd["Desktop"] as? [String: Any] { out.append(des) }
+        return out
+    }
+
+    /// 在所有位置中取最新的一张染色桌面配置作为模板
+    private func tintedDesktopTemplate() -> [String: Any]? {
+        guard let d = readIndex() else { return nil }
+        var best: (name: String, desktop: [String: Any])?
+        for des in Self.collectDesktops(d) {
+            guard let n = Self.tintFileIn(des) else { continue }
+            if best == nil || n > best!.name { best = (n, des) }
         }
         return best?.desktop
     }
 
-    /// 把同一张深色桌面复制到所有 Space 的 Desktop(每台显示器)。
-    /// 系统按 Space 分别保存壁纸，NSWorkspace 只改当前 Space；不补齐的话切到别的桌面时
-    /// 菜单栏会按那个 Space 的原壁纸着色(例如中午的黄色动态壁纸)。
+    /// 壁纸配置里是否还存在可用的染色模板(系统还原后这里会变成 false)
+    func hasTintTemplate() -> Bool {
+        tintedDesktopTemplate() != nil
+    }
+
+    /// 配置内所有桌面位置是否都指向同一张染色图(任意一处被系统还原成原壁纸都会返回 false)
+    func isConfigFullyTinted() -> Bool {
+        guard let d = readIndex(), let template = tintedDesktopTemplate(), let name = Self.tintFileIn(template) else { return false }
+        let desktops = Self.collectDesktops(d)
+        guard !desktops.isEmpty else { return false }
+        return desktops.allSatisfy { Self.tintFileIn($0) == name }
+    }
+
+    /// 当前实际桌面与壁纸配置都处于染色状态; 任意一项不满足都需要修复
+    func isHealthy() -> Bool {
+        currentSpaceIsTinted() && isConfigFullyTinted()
+    }
+
+    /// 把同一张深色桌面复制到所有 Space / 显示器 / 默认桌面(每台显示器)。
+    /// 系统按 Space 分别保存壁纸，NSWorkspace 只改当前 Space；锁屏解锁后也可能把某处改回原壁纸。
     @discardableResult
     private func syncAllSpaces(template: [String: Any]) -> Bool {
         guard let newName = Self.tintFileIn(template) else { return false }
-        guard let d = readIndex(), var spaces = d["Spaces"] as? [String: Any] else { return false }
+        guard let d = readIndex() else { return false }
+        var out = d
         var changed = false
-        for (sid, raw) in spaces {
-            guard var s = raw as? [String: Any] else { continue }
-            if var def = s["Default"] as? [String: Any], let des = def["Desktop"] as? [String: Any],
-               Self.tintFileIn(des) != newName {
-                def["Desktop"] = template
-                s["Default"] = def
-                changed = true
-            }
-            if var disps = s["Displays"] as? [String: Any] {
-                for (did, rawD) in disps {
-                    guard var dv = rawD as? [String: Any], let des = dv["Desktop"] as? [String: Any],
-                          Self.tintFileIn(des) != newName else { continue }
-                    dv["Desktop"] = template
-                    disps[did] = dv
+
+        if var spaces = out["Spaces"] as? [String: Any] {
+            for (sid, raw) in spaces {
+                guard var s = raw as? [String: Any] else { continue }
+                if var def = s["Default"] as? [String: Any], let des = def["Desktop"] as? [String: Any],
+                   Self.tintFileIn(des) != newName {
+                    def["Desktop"] = template
+                    s["Default"] = def
                     changed = true
                 }
-                s["Displays"] = disps
+                if var disps = s["Displays"] as? [String: Any] {
+                    for (did, rawD) in disps {
+                        guard var dv = rawD as? [String: Any], let des = dv["Desktop"] as? [String: Any],
+                              Self.tintFileIn(des) != newName else { continue }
+                        dv["Desktop"] = template
+                        disps[did] = dv
+                        changed = true
+                    }
+                    s["Displays"] = disps
+                }
+                spaces[sid] = s
             }
-            spaces[sid] = s
+            out["Spaces"] = spaces
         }
-        guard changed else { return false }
-        var out = d
-        out["Spaces"] = spaces
+        if var disps = out["Displays"] as? [String: Any] {
+            for (did, rawD) in disps {
+                guard var dv = rawD as? [String: Any], let des = dv["Desktop"] as? [String: Any],
+                      Self.tintFileIn(des) != newName else { continue }
+                dv["Desktop"] = template
+                disps[did] = dv
+                changed = true
+            }
+            out["Displays"] = disps
+        }
+        if var sd = out["SystemDefault"] as? [String: Any], let des = sd["Desktop"] as? [String: Any],
+           Self.tintFileIn(des) != newName {
+            sd["Desktop"] = template
+            out["SystemDefault"] = sd
+            changed = true
+        }
+
+        guard changed else { return true }
         guard let data = try? PropertyListSerialization.data(fromPropertyList: out, format: .binary, options: 0) else { return false }
         do { try data.write(to: indexURL, options: .atomic) } catch {
             NSLog("AS tint spaces write error: \(error)"); return false
         }
         restartWallpaperAgent()
-        NSLog("AS tint synced all spaces to \(newName)")
+        NSLog("AS tint synced all desktops to \(newName)")
         return true
     }
 
-    /// 当前处于桌面层时调用：确保所有 Space 都用最新的深色壁纸。
-    /// 返回 false 表示配置里已经找不到染色模板(被系统还原了)，调用方需要重新 apply。
+    /// 当前处于桌面层时调用：确保所有 Space / 显示器都用最新的深色壁纸。
+    /// 返回 false 表示配置里已经找不到染色模板(被系统还原了)或写入失败，调用方需要重新 apply。
     @discardableResult
     func ensureAllSpacesTinted() -> Bool {
         guard let template = tintedDesktopTemplate() else { return false }
-        syncAllSpaces(template: template)
-        return true
+        _ = syncAllSpaces(template: template)
+        return isConfigFullyTinted()
     }
 
     var needsRestore: Bool { active || currentIsTinted() }
+
     func adoptExisting() { active = true; NSLog("AS tint adopted existing") }
 
     func restoreIfNeeded() {
-        // 当前壁纸已经不是我们的图(用户自己换了壁纸, 或已经还原过): 不动它, 只丢弃过期备份
+        // 当前壁纸已经不是我们的图(用户自己换了壁纸, 或系统在锁屏期间已改回原壁纸): 不动它, 只结束染色状态。
+        // 注意不要顺手删掉备份: 解锁后重新染色需要靠它与原壁纸配置来兜底, 下次 apply 时会在未染色状态自动刷新。
         guard currentIsTinted() else {
-            try? FileManager.default.removeItem(at: backupURL)
-            UserDefaults.standard.removeObject(forKey: key)
+            if active { NSLog("AS tint: wallpaper already restored, keep backup for later") }
             active = false
             return
         }
         // 没有可靠备份就不动壁纸, 避免把系统配置写坏
         guard restoreIndexFromBackup() else {
-            UserDefaults.standard.removeObject(forKey: key)
             active = false
             NSLog("AS tint: no valid backup, wallpaper left untouched")
             return
         }
-        UserDefaults.standard.removeObject(forKey: key)
         active = false
     }
 
@@ -211,7 +262,10 @@ final class MenuBarTint {
             NSLog("AS tint: no usable wallpaper backup; not replacing")
             return
         }
-        for s in NSScreen.screens {
+        // 锁屏/刚唤醒时屏幕列表可能为空, 等下一次兜底重试
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { NSLog("AS tint: no screens, retry later"); return }
+        for s in screens {
             let size = CGSize(width: 480, height: 300)
             let view = ZStack {
                 MeshGradient(width: 3, height: 3, points: [
@@ -237,8 +291,8 @@ final class MenuBarTint {
                 NSLog("AS tint applied \(f.lastPathComponent) back=\(NSWorkspace.shared.desktopImageURL(for: s)?.lastPathComponent ?? "nil")")
             } catch { NSLog("AS tint set error: \(error)") }
         }
-        // 其它 Space 也换成这张图；否则切换桌面后菜单栏又按原壁纸着色
-        if let template = tintedDesktopTemplate() { syncAllSpaces(template: template) }
+        // 其它 Space / 显示器 / SystemDefault 也换成这张图；setDesktopImageURL 是异步写入, 这里先同步一次, 之后由定时检查补齐
+        if let template = tintedDesktopTemplate() { _ = syncAllSpaces(template: template) }
         // 清理旧文件(保留最近 3 个, 且绝不删除仍被系统壁纸配置引用的文件)
         let referenced = referencedTintFiles()
         let fs = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []

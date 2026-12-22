@@ -180,8 +180,13 @@ final class DisplayController: ObservableObject {
     private var cursorTimer: Timer?
     private var escapeTimer: Timer?
     @AppStorage("tintMenuBar") var tintMenuBar = true
+    @AppStorage("restoreOnLock") var restoreOnLock = true
     @AppStorage("openMainOnLaunch") var openMainOnLaunch = true
     private var tintTask: Task<Void, Never>?
+    private var repairTask: Task<Void, Never>?
+    private var repairGeneration = 0
+    private var lastApplyAt = Date.distantPast
+    private var activityToken: NSObjectProtocol?
     private var sigSources: [DispatchSourceSignal] = []
 
     func start(core: Core) {
@@ -206,12 +211,25 @@ final class DisplayController: ObservableObject {
         if tint.currentIsTinted() {
             if tintMenuBar, mode == .desktop { tint.adoptExisting() } else { tint.restoreIfNeeded() }
         }
-        // 切换 Space / 睡眠唤醒后检查一次: 新 Space 或系统重载壁纸时补回深色壁纸
+        // 防止锁屏/熄屏期间 App Nap 把定时检查节流掉; 长时间锁屏后唤醒仍能及时补回深色壁纸
+        if activityToken == nil {
+            activityToken = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiatedAllowingIdleSystemSleep],
+                reason: "Keep AlbumSaver desktop wallpaper tint in sync")
+        }
+        // 切换 Space / 睡眠唤醒 / 解锁后检查: 新 Space 或系统重载壁纸时补回深色壁纸。
+        // 系统在解锁后会延迟一小段时间再写回自己的壁纸配置, 所以解锁/唤醒后分几次检查, 而不是只看一次
         let wsc = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didWakeNotification] {
+        for name in [NSWorkspace.activeSpaceDidChangeNotification,
+                     NSWorkspace.didWakeNotification,
+                     NSWorkspace.screensDidWakeNotification,
+                     NSWorkspace.sessionDidBecomeActiveNotification] {
             wsc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.syncTint() }
+                Task { @MainActor in self?.scheduleTintSync([0.2, 0.9, 2.0, 4.0]) }
             }
+        }
+        wsc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.repairTask?.cancel() }
         }
         for sig in [SIGTERM, SIGINT, SIGHUP] {
             signal(sig, SIG_IGN)
@@ -250,6 +268,12 @@ final class DisplayController: ObservableObject {
         core?.wall.cancelLoading()
         removeMonitors()
         cursorTimer?.invalidate(); cursorTimer = nil
+        repairTask?.cancel(); repairTask = nil
+        tintTask?.cancel(); tintTask = nil
+        if let activityToken {
+            ProcessInfo.processInfo.endActivity(activityToken)
+            self.activityToken = nil
+        }
         if cursorHidden { NSCursor.unhide(); cursorHidden = false }
         overlayUI.hideClose()
         if tint.needsRestore { tint.restoreIfNeeded() }
@@ -273,20 +297,29 @@ final class DisplayController: ObservableObject {
         let c = DistributedNotificationCenter.default()
         c.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.restoreOnLock, self.tint.active else { return }
-                NSLog("AS lock: restore wallpaper"); self.tint.restoreIfNeeded(); self.lockedRestored = true
+                guard let self else { return }
+                self.repairTask?.cancel()
+                guard self.restoreOnLock, self.tint.active else { return }
+                NSLog("AS lock: restore wallpaper")
+                self.tint.restoreIfNeeded()
             }
         }
         c.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.lockedRestored else { return }
-                self.lockedRestored = false
-                NSLog("AS unlock: re-apply tint"); self.syncTint()
+                guard let self else { return }
+                // 解锁后系统可能过一会儿才把壁纸配置写回原壁纸, 多补几次; 不必依赖这一次通知本身完成
+                self.scheduleTintSync([0.15, 0.8, 1.8, 3.5, 6.0])
             }
         }
     }
-    private var lockedRestored = false
-    @AppStorage("restoreOnLock") var restoreOnLock = true
+
+    /// 当前会话是否处于锁屏状态(以系统会话状态为准, 避免通知漏发或延迟导致误判)
+    private func sessionIsLocked() -> Bool {
+        guard let d = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        if let b = d["CGSSessionScreenIsLocked"] as? Bool { return b }
+        if let n = d["CGSSessionScreenIsLocked"] as? NSNumber { return n.boolValue }
+        return false
+    }
 
     /// 颜色动画(3 秒)结束后再更新壁纸, 避免连续换图
     func scheduleTint() {
@@ -297,23 +330,62 @@ final class DisplayController: ObservableObject {
             syncTint()
         }
     }
+
+    /// 在接下来几个时间点各检查一次(解锁/唤醒后的系统异步回写需要兜底)
+    private func scheduleTintSync(_ delays: [Double]) {
+        repairGeneration += 1
+        let gen = repairGeneration
+        repairTask?.cancel()
+        guard !delays.isEmpty else { return }
+        repairTask = Task { @MainActor [weak self] in
+            for delay in delays {
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                guard !Task.isCancelled, let self, self.repairGeneration == gen else { return }
+                self.syncTint()
+            }
+        }
+    }
+
     private func applyDarkWallpaper() {
+        let now = Date()
+        // 同一轮修复里短时间内不反复重写壁纸, 留给定时检查按节拍重试
+        if now.timeIntervalSince(lastApplyAt) < 1.2 { return }
+        lastApplyAt = now
         tint.apply(colors: Array(repeating: Color(red: 0.016, green: 0.02, blue: 0.027), count: 9), darken: 0)
-        // setDesktopImageURL 异步写入壁纸配置, 稍后再把其它 Space 也补成同一张深色图
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.syncTint() }
+        // setDesktopImageURL 异步写入壁纸配置, 稍后再把其它 Space / 显示器也补成同一张深色图
+        scheduleTintSync([1.2, 2.6, 4.5])
+    }
+
+    /// 确保桌面层时壁纸处于深色染色状态; 系统因锁屏/解锁还原过壁纸时重新补回
+    private func ensureDesktopTint() {
+        guard tintMenuBar, shown == .desktop else { return }
+        if tint.isHealthy() { return }
+        if !tint.active || !tint.hasTintTemplate() {
+            applyDarkWallpaper()
+            return
+        }
+        if !tint.ensureAllSpacesTinted() {
+            applyDarkWallpaper()
+            return
+        }
+        // 配置补齐了但当前屏幕实际壁纸仍不是染色图(NSWorkspace 异步生效), 重新设置一次
+        if !tint.currentSpaceIsTinted() || !tint.isConfigFullyTinted() {
+            applyDarkWallpaper()
+        }
     }
 
     func syncTint() {
-        guard let core, !shuttingDown else { return }
+        guard core != nil, !shuttingDown else { return }
         if tintMenuBar, shown == .desktop {
-            // 只在进入时换一次固定的深色壁纸(让菜单栏文字保持白色), 颜色变化交给色条动画
-            if !tint.active {
-                applyDarkWallpaper()
-            } else if !tint.ensureAllSpacesTinted() {
-                // 所有 Space 都被系统还原(例如锁屏后漏了通知): 重新生成并替换
-                applyDarkWallpaper()
+            // 锁屏时按设置还原原壁纸(给锁屏界面用); 解锁后由定时检查/解锁重试换回深色壁纸
+            if sessionIsLocked() {
+                if restoreOnLock { tint.restoreIfNeeded() }
+                return
             }
-        } else if tint.needsRestore { tint.restoreIfNeeded() }
+            ensureDesktopTint()
+        } else if tint.needsRestore {
+            tint.restoreIfNeeded()
+        }
     }
 
     /// 菜单里改了模式后调用
@@ -408,9 +480,10 @@ final class DisplayController: ObservableObject {
     func showOverlayNow() { show(.overlay) }
 
     private func checkIdle() {
-        // 兜底: 每 2 秒检查当前 Space 与其它 Space 是否都还是深色壁纸(系统重载/新建 Space/切换桌面后补回)
-        if shown == .desktop, tintMenuBar, tint.active {
-            if !tint.currentSpaceIsTinted() { syncTint() } else { tint.ensureAllSpacesTinted() }
+        // 兜底: 每 2 秒检查壁纸状态, 不依赖锁屏/唤醒通知是否送达;
+        // 覆盖锁屏几分钟到十几分钟后解锁、系统重载壁纸、新建 Space、切换桌面、平台暂停/恢复等情况
+        if shown == .desktop, tintMenuBar {
+            syncTint()
         }
         guard autoSaver, shown != .overlay else { return }
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
