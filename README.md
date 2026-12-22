@@ -1,6 +1,6 @@
 <div align="center">
   <img src="website/assets/app-icon.png" width="120" alt="AlbumSaver 图标">
-  <h1>AlbumSaver</h1>
+  <h1>为 macOS 设计的动态壁纸与专辑墙，支持 Apple Music / QQ音乐 / 网易云音乐</h1>
   <p>把正在播放的歌，铺满整个桌面。</p>
   <p>
     <a href="website/downloads/AlbumSaver-1.0.0.dmg">下载 DMG</a>
@@ -12,6 +12,12 @@
 AlbumSaver 是一个常驻 macOS 菜单栏的免费小工具。它读取 Apple Music、QQ音乐、网易云音乐正在播放的歌曲，把专辑封面铺成一面缓慢流动的封面墙，并在播放时显示大封面、歌词、进度条和播放控制。
 
 ## 截图
+
+### 桌面壁纸：歌词屏保
+
+![AlbumSaver 桌面壁纸歌词屏保](docs/screenshots/desktop-wallpaper.jpg)
+
+播放音乐时，歌词屏保作为动态壁纸铺在桌面上：左侧封面与歌名、右侧逐行高亮歌词，配合深色渐变背景与半透明菜单栏。
 
 ### 全屏盖住：正在播放
 
@@ -84,7 +90,7 @@ AlbumSaver 是一个常驻 macOS 菜单栏的免费小工具。它读取 Apple M
   - **`MediaRemoteBridge`**（Objective-C）：通过 `dlopen` / `dlsym` 动态加载系统私有框架 `MediaRemote.framework`，查询和向指定播放器发送媒体命令。
   - **`AlbumSaver`**（SwiftUI + AppKit，Swift 5 语言模式）：应用本体，链接系统 `sqlite3` 读取音乐软件本地数据库中的歌单/最近播放。
 - `build_app.sh` 分别以 `arm64-apple-macosx15.0` 和 `x86_64-apple-macosx15.0` 编译后用 `lipo` 合成通用二进制；同时单独把 `Sources/MediaRemoteHelper/mrhelper.m` 编译成通用 `libMRRead.bundle`，连同 `mrhelper.pl`、应用图标和中文本地化资源放进 App 包，最后做 ad-hoc 签名。
-- 打包所需的图标、安装背景等素材由 `packaging/make_assets.py` 用 Pillow 生成。
+- 打包所需的图标、安装背景等素材由 `packaging/make_cat_assets.py` 用 Pillow 生成。
 - 有开发者账号时，`build_pkg.sh` 支持通过 `APP_SIGN_IDENTITY`、`INSTALLER_IDENTITY`、`NOTARY_PROFILE` 环境变量做 Developer ID 签名和公证；不设置这些环境变量时就是面向 GitHub 分发的未公证版本。
 
 ## 实现原理
