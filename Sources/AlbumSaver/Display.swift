@@ -206,6 +206,13 @@ final class DisplayController: ObservableObject {
         if tint.currentIsTinted() {
             if tintMenuBar, mode == .desktop { tint.adoptExisting() } else { tint.restoreIfNeeded() }
         }
+        // 切换 Space / 睡眠唤醒后检查一次: 新 Space 或系统重载壁纸时补回深色壁纸
+        let wsc = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didWakeNotification] {
+            wsc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.syncTint() }
+            }
+        }
         for sig in [SIGTERM, SIGINT, SIGHUP] {
             signal(sig, SIG_IGN)
             let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
@@ -290,11 +297,22 @@ final class DisplayController: ObservableObject {
             syncTint()
         }
     }
+    private func applyDarkWallpaper() {
+        tint.apply(colors: Array(repeating: Color(red: 0.016, green: 0.02, blue: 0.027), count: 9), darken: 0)
+        // setDesktopImageURL 异步写入壁纸配置, 稍后再把其它 Space 也补成同一张深色图
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.syncTint() }
+    }
+
     func syncTint() {
         guard let core, !shuttingDown else { return }
         if tintMenuBar, shown == .desktop {
             // 只在进入时换一次固定的深色壁纸(让菜单栏文字保持白色), 颜色变化交给色条动画
-            if !tint.active { tint.apply(colors: Array(repeating: Color(red: 0.016, green: 0.02, blue: 0.027), count: 9), darken: 0) }
+            if !tint.active {
+                applyDarkWallpaper()
+            } else if !tint.ensureAllSpacesTinted() {
+                // 所有 Space 都被系统还原(例如锁屏后漏了通知): 重新生成并替换
+                applyDarkWallpaper()
+            }
         } else if tint.needsRestore { tint.restoreIfNeeded() }
     }
 
@@ -390,6 +408,10 @@ final class DisplayController: ObservableObject {
     func showOverlayNow() { show(.overlay) }
 
     private func checkIdle() {
+        // 兜底: 每 2 秒检查当前 Space 与其它 Space 是否都还是深色壁纸(系统重载/新建 Space/切换桌面后补回)
+        if shown == .desktop, tintMenuBar, tint.active {
+            if !tint.currentSpaceIsTinted() { syncTint() } else { tint.ensureAllSpacesTinted() }
+        }
         guard autoSaver, shown != .overlay else { return }
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
         if idle >= Double(idleMinutes * 60) { show(.overlay) }
