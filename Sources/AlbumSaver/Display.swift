@@ -219,8 +219,9 @@ final class DisplayController: ObservableObject {
         // 切换 Space / 睡眠唤醒 / 解锁后检查: 新 Space 或系统重载壁纸时补回深色壁纸。
         // 系统在解锁后会延迟一小段时间再写回自己的壁纸配置, 所以解锁/唤醒后分几次检查, 而不是只看一次
         let wsc = NSWorkspace.shared.notificationCenter
+        // 切换 Space 后系统会换成该 Space 原来的壁纸, 用新的染色图重新设置一次当前桌面
         wsc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.scheduleTintSync([0.2, 1.0, 2.5]) }
+            Task { @MainActor in self?.scheduleForcedTintSync([0.25, 1.0, 2.5]) }
         }
         // 睡眠/熄屏唤醒后系统可能延迟一段时间才把壁纸换回原图: 无条件强制重设几次(新文件名),
         // 不能只看 Index.plist 是否指向染色图——系统可能配置已改但画面没刷新
@@ -341,21 +342,6 @@ final class DisplayController: ObservableObject {
         }
     }
 
-    /// 在接下来几个时间点各检查一次
-    private func scheduleTintSync(_ delays: [Double]) {
-        repairGeneration += 1
-        let gen = repairGeneration
-        repairTask?.cancel()
-        guard !delays.isEmpty else { return }
-        repairTask = Task { @MainActor [weak self] in
-            for delay in delays {
-                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                guard !Task.isCancelled, let self, self.repairGeneration == gen else { return }
-                self.syncTint()
-            }
-        }
-    }
-
     /// 唤醒/解锁后的强制重设: 不因 Index.plist 看起来正常就跳过, 真正重新调用系统接口设置一次
     private func scheduleForcedTintSync(_ delays: [Double]) {
         repairGeneration += 1
@@ -390,28 +376,17 @@ final class DisplayController: ObservableObject {
         tint.apply(colors: Array(repeating: Color(red: 0.016, green: 0.02, blue: 0.027), count: 9), darken: 0)
     }
 
-    /// 确保桌面层时壁纸处于深色染色状态; 系统因锁屏/解锁还原过壁纸时重新补回
+    /// 确保桌面层时壁纸处于深色染色状态; 系统因锁屏/解锁、切换 Space 还原过壁纸时重新补回
     private func ensureDesktopTint() {
         guard tintMenuBar, shown == .desktop else { return }
         if tint.isHealthy() { return }
-        if !tint.active || !tint.hasTintTemplate() {
-            applyDarkWallpaper()
-            return
-        }
-        if !tint.ensureAllSpacesTinted() {
-            applyDarkWallpaper()
-            return
-        }
-        // 配置补齐了但当前屏幕实际壁纸仍不是染色图(NSWorkspace 异步生效), 重新设置一次
-        if !tint.currentSpaceIsTinted() || !tint.isConfigFullyTinted() {
-            applyDarkWallpaper()
-        }
+        applyDarkWallpaper()
     }
 
     func syncTint() {
         guard core != nil, !shuttingDown else { return }
         if tintMenuBar, shown == .desktop {
-            // 锁屏期间保持原壁纸供锁屏界面显示; 解锁后由强制重设与定时检查自动换回深色
+            // 锁屏期间还原原壁纸供锁屏界面显示; 解锁后由强制重设与定时检查自动换回深色
             if sessionIsLocked() { restoreForLock(); return }
             ensureDesktopTint()
         } else if tint.needsRestore {
