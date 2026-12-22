@@ -177,6 +177,6 @@ build_app.sh / build_dmg.sh / build_pkg.sh
 <details>
 <summary>🙇 一点说明</summary>
 
-此项目由 DeepSeek V4.1 Flash & Pro 构建，只有测试工作和提出需求是本人做的。完全不懂代码，还请多多指教 (๑•̀ㅂ•́)و✧
+此项目由 DeepSeek V4.1 Flash & Pro 构建，只有测试工作和提出需求是本人做的。还请多多指教 (๑•̀ㅂ•́)و✧
 
 </details>
