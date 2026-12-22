@@ -13,6 +13,10 @@ AlbumSaver 是一个常驻 macOS 菜单栏的免费小工具。它读取 Apple M
 
 ## 截图
 
+### 动态演示
+
+![AlbumSaver 歌词屏保动态演示](docs/screenshots/demo-lyrics.gif)
+
 ### 桌面壁纸：歌词屏保
 
 ![AlbumSaver 桌面壁纸歌词屏保](docs/screenshots/desktop-wallpaper.jpg)
