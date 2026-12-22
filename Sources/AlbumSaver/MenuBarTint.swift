@@ -64,9 +64,36 @@ final class MenuBarTint {
         return names
     }
 
+    /// 系统重置壁纸后可能写出一份只有默认 provider 的极简 Index(Spaces/Displays 为空, AllSpacesAndDisplays 引用系统默认图)。
+    /// 这种配置看起来“结构完整”, 但用它覆盖备份会让用户原来的壁纸配置永久丢失, 所以只允许在没有任何可用备份时采用它。
+    private static func isDegenerateIndex(_ data: Data) -> Bool {
+        guard let d = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { return true }
+        if let spaces = d["Spaces"] as? [String: Any], !spaces.isEmpty { return false }
+        if let disps = d["Displays"] as? [String: Any], !disps.isEmpty { return false }
+        func hasCustomChoice(_ raw: Any?) -> Bool {
+            guard let dict = raw as? [String: Any],
+                  let content = dict["Content"] as? [String: Any],
+                  let choices = content["Choices"] as? [[String: Any]] else { return false }
+            return choices.contains { choice in
+                let provider = choice["Provider"] as? String ?? ""
+                if provider != "default" { return true }
+                if let files = choice["Files"] as? [Any], !files.isEmpty { return true }
+                if let cfg = choice["Configuration"] as? Data, !cfg.isEmpty { return true }
+                return false
+            }
+        }
+        return !hasCustomChoice(d["AllSpacesAndDisplays"]) && !hasCustomChoice(d["SystemDefault"])
+    }
+
     /// 当前壁纸不是我们换上的时, 备份最新配置(每次都刷新, 避免备份过期)
     private func backupIndexIfNeeded() {
         guard !currentIsTinted(), let data = try? Data(contentsOf: indexURL), Self.isUsableIndex(data) else { return }
+        // 系统把壁纸重置成默认配置时不要覆盖已有的正常备份, 否则之后无法还原用户原来的壁纸
+        if Self.isDegenerateIndex(data),
+           let old = try? Data(contentsOf: backupURL), Self.isUsableIndex(old), !Self.isDegenerateIndex(old) {
+            NSLog("AS tint: current Index is a system default reset; keeping existing backup")
+            return
+        }
         do {
             try data.write(to: backupURL, options: .atomic)
             NSLog("AS tint backed up Index.plist (\(data.count) bytes)")
@@ -75,10 +102,14 @@ final class MenuBarTint {
 
     private func restoreIndexFromBackup() -> Bool {
         guard let data = try? Data(contentsOf: backupURL) else { return false }
-        // 备份本身若已包含染色图引用, 还原它没有意义且会继续留着坏配置
+        // 备份本身若已包含染色图引用, 还原它没有意义且会继续留着坏配置;
+        // 备份若是系统重置后的极简默认配置, 说明真正的原壁纸配置已经丢了, 还原前提醒日志便于排查
         guard Self.isUsableIndex(data) else {
             NSLog("AS tint: backup contains tinted state, refuse to restore")
             return false
+        }
+        if Self.isDegenerateIndex(data) {
+            NSLog("AS tint: backup is a system default/reset config, restoring it may not be the user's original wallpaper")
         }
         do { try data.write(to: indexURL, options: .atomic) } catch { NSLog("AS tint index restore error: \(error)"); return false }
         restartWallpaperAgent()

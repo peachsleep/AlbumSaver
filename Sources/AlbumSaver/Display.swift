@@ -180,7 +180,6 @@ final class DisplayController: ObservableObject {
     private var cursorTimer: Timer?
     private var escapeTimer: Timer?
     @AppStorage("tintMenuBar") var tintMenuBar = true
-    @AppStorage("restoreOnLock") var restoreOnLock = true
     @AppStorage("openMainOnLaunch") var openMainOnLaunch = true
     private var tintTask: Task<Void, Never>?
     private var repairTask: Task<Void, Never>?
@@ -220,12 +219,16 @@ final class DisplayController: ObservableObject {
         // 切换 Space / 睡眠唤醒 / 解锁后检查: 新 Space 或系统重载壁纸时补回深色壁纸。
         // 系统在解锁后会延迟一小段时间再写回自己的壁纸配置, 所以解锁/唤醒后分几次检查, 而不是只看一次
         let wsc = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.activeSpaceDidChangeNotification,
-                     NSWorkspace.didWakeNotification,
+        wsc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.scheduleTintSync([0.2, 1.0, 2.5]) }
+        }
+        // 睡眠/熄屏唤醒后系统可能延迟一段时间才把壁纸换回原图: 无条件强制重设几次(新文件名),
+        // 不能只看 Index.plist 是否指向染色图——系统可能配置已改但画面没刷新
+        for name in [NSWorkspace.didWakeNotification,
                      NSWorkspace.screensDidWakeNotification,
                      NSWorkspace.sessionDidBecomeActiveNotification] {
             wsc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.scheduleTintSync([0.2, 0.9, 2.0, 4.0]) }
+                Task { @MainActor in self?.scheduleForcedTintSync([0.7, 2.2, 5.0, 12.0]) }
             }
         }
         wsc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
@@ -249,6 +252,8 @@ final class DisplayController: ObservableObject {
         observeLock()
         lastScreens = NSScreen.screens.map { "\($0.frame)" }.joined(separator: ";")
         evaluate()
+        // 启动后也强制重设一次深色壁纸, 避免上次异常退出/锁屏留下的"配置是染色但画面是原壁纸"状态
+        scheduleForcedTintSync([1.0, 3.0])
     }
 
     private var shuttingDown = false
@@ -292,23 +297,19 @@ final class DisplayController: ObservableObject {
         completions.forEach { $0() }
     }
 
-    // 锁屏时还原原壁纸(锁屏界面使用桌面壁纸), 解锁后再换回
+    // 锁屏期间保持深色壁纸不动(之前锁屏还原再换回的做法在长时间锁屏后不可靠:
+    // 系统会延迟写回原壁纸, 而 Index 配置看起来已更新但实际画面和菜单栏没有刷新)
     private func observeLock() {
         let c = DistributedNotificationCenter.default()
         c.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                self.repairTask?.cancel()
-                guard self.restoreOnLock, self.tint.active else { return }
-                NSLog("AS lock: restore wallpaper")
-                self.tint.restoreIfNeeded()
+                self?.repairTask?.cancel()
             }
         }
         c.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                // 解锁后系统可能过一会儿才把壁纸配置写回原壁纸, 多补几次; 不必依赖这一次通知本身完成
-                self.scheduleTintSync([0.15, 0.8, 1.8, 3.5, 6.0])
+                // 解锁后强制重设几次, 覆盖系统把壁纸还原、解锁初期屏幕未完全就绪、延迟写回原壁纸等情况
+                self?.scheduleForcedTintSync([0.8, 2.5, 5.0, 9.0, 15.0, 25.0])
             }
         }
     }
@@ -331,7 +332,7 @@ final class DisplayController: ObservableObject {
         }
     }
 
-    /// 在接下来几个时间点各检查一次(解锁/唤醒后的系统异步回写需要兜底)
+    /// 在接下来几个时间点各检查一次
     private func scheduleTintSync(_ delays: [Double]) {
         repairGeneration += 1
         let gen = repairGeneration
@@ -346,14 +347,38 @@ final class DisplayController: ObservableObject {
         }
     }
 
-    private func applyDarkWallpaper() {
+    /// 唤醒/解锁后的强制重设: 不因 Index.plist 看起来正常就跳过, 真正重新调用系统接口设置一次
+    private func scheduleForcedTintSync(_ delays: [Double]) {
+        repairGeneration += 1
+        let gen = repairGeneration
+        repairTask?.cancel()
+        guard !delays.isEmpty else { return }
+        repairTask = Task { @MainActor [weak self] in
+            for delay in delays {
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                guard !Task.isCancelled, let self, self.repairGeneration == gen else { return }
+                self.forceTintSync()
+            }
+        }
+    }
+
+    private func forceTintSync() {
+        guard core != nil, !shuttingDown else { return }
+        guard tintMenuBar, shown == .desktop else {
+            if tint.needsRestore { tint.restoreIfNeeded() }
+            return
+        }
+        guard !sessionIsLocked() else { return }
+        lastApplyAt = .distantPast
+        applyDarkWallpaper(force: true)
+    }
+
+    private func applyDarkWallpaper(force: Bool = false) {
         let now = Date()
         // 同一轮修复里短时间内不反复重写壁纸, 留给定时检查按节拍重试
-        if now.timeIntervalSince(lastApplyAt) < 1.2 { return }
+        if !force && now.timeIntervalSince(lastApplyAt) < 1.2 { return }
         lastApplyAt = now
         tint.apply(colors: Array(repeating: Color(red: 0.016, green: 0.02, blue: 0.027), count: 9), darken: 0)
-        // setDesktopImageURL 异步写入壁纸配置, 稍后再把其它 Space / 显示器也补成同一张深色图
-        scheduleTintSync([1.2, 2.6, 4.5])
     }
 
     /// 确保桌面层时壁纸处于深色染色状态; 系统因锁屏/解锁还原过壁纸时重新补回
@@ -377,11 +402,8 @@ final class DisplayController: ObservableObject {
     func syncTint() {
         guard core != nil, !shuttingDown else { return }
         if tintMenuBar, shown == .desktop {
-            // 锁屏时按设置还原原壁纸(给锁屏界面用); 解锁后由定时检查/解锁重试换回深色壁纸
-            if sessionIsLocked() {
-                if restoreOnLock { tint.restoreIfNeeded() }
-                return
-            }
+            // 锁屏期间保持深色壁纸; 解锁后由强制重设与定时检查兜底
+            if sessionIsLocked() { return }
             ensureDesktopTint()
         } else if tint.needsRestore {
             tint.restoreIfNeeded()
