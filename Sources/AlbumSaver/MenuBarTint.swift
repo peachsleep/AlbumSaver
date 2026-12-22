@@ -5,18 +5,25 @@ import AppKit
 /// 原壁纸配置在替换前整份备份到 wallpaper-backup/Index.plist, 锁屏、关闭或退出时还原。
 /// 只有当前壁纸仍是我们的图时才还原备份, 避免把用户后来自己改的壁纸覆盖掉。
 ///
-/// 只通过公开的 NSWorkspace.setDesktopImageURL 去设置深色壁纸, 不手工改写 Index.plist 去“伪造”染色配置:
-/// 手工改配置再重启 WallpaperAgent 容易和系统自己的写入竞争, 出现配置已指向染色图、实际画面却还是原壁纸的“假染色”。
+/// 染色与锁屏还原都只通过公开的 NSWorkspace.setDesktopImageURL / desktopImageURL 完成, 不手工改写 Index.plist 去“伪造”配置:
+/// 手工改配置再重启 WallpaperAgent 容易和系统自己的写入竞争, 出现配置已指向染色图、实际画面或菜单栏却还是原样的状态。
+/// 锁屏时先用记录下来的原壁纸图片把桌面换回原图(锁屏界面直接使用桌面壁纸), 这样系统各环节的记录始终一致,
+/// 解锁后再用公开接口换回深色图, 菜单栏样式才会跟着重新计算。只有拿不到原壁纸文件时才退回“写备份配置 + 重启 WallpaperAgent”。
 @MainActor
 final class MenuBarTint {
     private let dir = Dirs.make(.cachesDirectory, "menubar")
     private var counter = 0
     private(set) var active = false
+    /// 锁屏时用公开接口换回了原壁纸图片(还没恢复完整原配置)
+    private(set) var lockRestored = false
 
     // 整份系统壁纸配置的备份(任何类型的壁纸都能原样还原)
     private let indexURL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/com.apple.wallpaper/Store/Index.plist")
-    private let backupURL = Dirs.make(.applicationSupportDirectory, "wallpaper-backup").appendingPathComponent("Index.plist")
+    private let backupDir = Dirs.make(.applicationSupportDirectory, "wallpaper-backup")
+    private var backupURL: URL { backupDir.appendingPathComponent("Index.plist") }
+    /// 替换前各显示器的原壁纸文件(锁屏时用它换回原壁纸, 走公开接口)
+    private var originalImagesURL: URL { backupDir.appendingPathComponent("original-images.plist") }
 
     private static let tintMarker = "AlbumSaver/menubar"
 
@@ -33,6 +40,16 @@ final class MenuBarTint {
         if let arr = any as? [Any] { return arr.contains { containsTint($0) } }
         if let dict = any as? [String: Any] { return dict.values.contains { containsTint($0) } }
         return false
+    }
+
+    private static func collectFileStrings(_ any: Any, into out: inout [String]) {
+        if let s = any as? String {
+            if s.hasPrefix("file://") { out.append(s) }
+        } else if let arr = any as? [Any] {
+            arr.forEach { collectFileStrings($0, into: &out) }
+        } else if let dict = any as? [String: Any] {
+            dict.values.forEach { collectFileStrings($0, into: &out) }
+        }
     }
 
     /// 可用作备份/还原的配置: 结构完整且不含我们的染色图引用
@@ -99,8 +116,123 @@ final class MenuBarTint {
         return names
     }
 
+    // MARK: - 原壁纸图片记录
+
+    private func displayID(_ s: NSScreen) -> String {
+        (s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.stringValue
+            ?? "\(Int(s.frame.width))x\(Int(s.frame.height))"
+    }
+
+    private func loadOriginalImages() -> [String: String] {
+        guard let d = try? Data(contentsOf: originalImagesURL),
+              let dict = try? PropertyListSerialization.propertyList(from: d, format: nil) as? [String: String] else { return [:] }
+        return dict
+    }
+
+    private func saveOriginalImages(_ dict: [String: String]) {
+        if let d = try? PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0) {
+            try? d.write(to: originalImagesURL, options: .atomic)
+        }
+    }
+
+    /// 替换前记录每个显示器当前原壁纸的图片文件路径, 锁屏时用它把锁屏界面换回原壁纸
+    private func recordOriginalImages() {
+        var dict = loadOriginalImages()
+        var changed = false
+        for s in NSScreen.screens {
+            guard let u = NSWorkspace.shared.desktopImageURL(for: s), !u.path.contains(Self.tintMarker) else { continue }
+            let id = displayID(s)
+            if dict[id] != u.absoluteString { dict[id] = u.absoluteString; changed = true }
+        }
+        if changed {
+            saveOriginalImages(dict)
+            TintLog.write("recorded original images \(dict)")
+        }
+    }
+
+    /// 找到可用于锁屏还原的原壁纸文件: 优先用记录下来的路径; 没有记录时从备份配置里找第一个非染色的图片文件
+    private func originalImageURLs(for screens: [NSScreen]) -> [URL]? {
+        let dict = loadOriginalImages()
+        var urls: [URL] = []
+        for s in screens {
+            let str = dict[displayID(s)] ?? (dict.count == 1 ? dict.values.first : nil)
+            guard let str, let u = URL(string: str), !u.path.contains(Self.tintMarker),
+                  FileManager.default.fileExists(atPath: u.path) else { return nil }
+            urls.append(u)
+        }
+        if urls.count == screens.count, !urls.isEmpty { return urls }
+        // 没有记录(例如沿用了上次异常退出的染色状态): 从备份配置里找原壁纸文件
+        if let data = try? Data(contentsOf: backupURL),
+           let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) {
+            var files: [String] = []
+            Self.collectFileStrings(plist, into: &files)
+            for f in files where !f.contains(Self.tintMarker) {
+                if let u = URL(string: f), FileManager.default.fileExists(atPath: u.path) {
+                    return Array(repeating: u, count: screens.count)
+                }
+            }
+        }
+        return nil
+    }
+
+    /// 是否有可用于锁屏还原的原壁纸文件
+    func canRestoreOriginal() -> Bool {
+        if loadOriginalImages().isEmpty {
+            // 允许从备份配置里找
+            if let data = try? Data(contentsOf: backupURL),
+               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) {
+                var files: [String] = []
+                Self.collectFileStrings(plist, into: &files)
+                return files.contains { !$0.contains(Self.tintMarker) && (URL(string: $0).map { FileManager.default.fileExists(atPath: $0.path) } ?? false) }
+            }
+            return false
+        }
+        return true
+    }
+
+    /// 用公开接口把当前桌面换回原壁纸图片。
+    /// - Parameter forLock: true 表示锁屏还原(结束染色状态, 之后解锁再重新染色);
+    ///   false 表示解锁后刷新菜单栏样式用的短暂过渡(保持染色状态)。
+    /// 返回是否成功设置了所有屏幕。
+    @discardableResult
+    func restoreOriginalImage(forLock: Bool = true) -> Bool {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty, let urls = originalImageURLs(for: screens), urls.count == screens.count else {
+            TintLog.write("restoreOriginalImage: no original image available (saved=\(loadOriginalImages().count))")
+            return false
+        }
+        for (s, u) in zip(screens, urls) {
+            do {
+                try NSWorkspace.shared.setDesktopImageURL(u, for: s, options: [.imageScaling: NSImageScaling.scaleAxesIndependently.rawValue,
+                                                                              .allowClipping: false])
+                TintLog.write("restoreOriginalImage ok \(u.lastPathComponent) screen=\(s.frame)")
+            } catch {
+                TintLog.write("restoreOriginalImage error: \(error.localizedDescription)")
+                return false
+            }
+        }
+        if forLock {
+            active = false
+            lockRestored = true
+        }
+        return true
+    }
+
+    /// 当前桌面是否正是我们用公开接口换回的“原壁纸图片”
+    private func currentIsOurRestoredOriginal() -> Bool {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty, let urls = originalImageURLs(for: screens), urls.count == screens.count else { return false }
+        return zip(screens, urls).allSatisfy { s, u in
+            NSWorkspace.shared.desktopImageURL(for: s)?.absoluteString == u.absoluteString
+        }
+    }
+
+    // MARK: - 备份与还原
+
     /// 当前壁纸不是我们换上的时, 备份最新配置(每次都刷新, 避免备份过期)
     private func backupIndexIfNeeded() {
+        // 锁屏还原期间/刷新菜单栏的短暂过渡期间, 保持已保存的原始备份不被覆盖
+        if lockRestored { return }
         guard !currentIsTinted(), let data = try? Data(contentsOf: indexURL), Self.isUsableIndex(data) else { return }
         // 系统把壁纸重置成默认配置时不要覆盖已有的正常备份
         if Self.isDegenerateIndex(data),
@@ -108,6 +240,17 @@ final class MenuBarTint {
             NSLog("AS tint: current Index is a system default reset; keeping existing backup")
             TintLog.write("backup skipped: current Index degenerate, keep existing backup (\(old.count)B)")
             return
+        }
+        // 原来备份的是自定义图片壁纸, 现在系统配置里却完全没有任何图片引用(系统重置成了默认纯色壁纸): 保留原备份
+        if let old = try? Data(contentsOf: backupURL), Self.isUsableIndex(old) {
+            var oldFiles: [String] = []
+            if let op = try? PropertyListSerialization.propertyList(from: old, format: nil) { Self.collectFileStrings(op, into: &oldFiles) }
+            var newFiles: [String] = []
+            if let np = try? PropertyListSerialization.propertyList(from: data, format: nil) { Self.collectFileStrings(np, into: &newFiles) }
+            if !oldFiles.isEmpty && newFiles.isEmpty {
+                TintLog.write("backup skipped: current Index has no image wallpaper, keep existing backup (\(old.count)B)")
+                return
+            }
         }
         do {
             try data.write(to: backupURL, options: .atomic)
@@ -148,9 +291,17 @@ final class MenuBarTint {
     func adoptExisting() { active = true; NSLog("AS tint adopted existing") }
 
     func restoreIfNeeded() {
-        // 当前壁纸已经不是我们的图(用户自己换了壁纸, 或系统在锁屏期间已改回原壁纸): 不动它, 只结束染色状态。
-        // 备份保留, 之后重新染色或退出时仍可用来兜底。
-        guard currentIsTinted() else {
+        // 当前壁纸已经不是我们的图(锁屏时用公开接口换回了原图, 或用户自己换了壁纸, 或系统在锁屏期间已改回原壁纸): 不再替换
+        if !currentIsTinted() {
+            // 锁屏时用公开接口换回的是“原壁纸图片”, 画面已经恢复; 退出/隐藏桌面层时再把完整原配置(保留动态壁纸设置)写回去
+            if lockRestored {
+                if currentIsOurRestoredOriginal(),
+                   let old = try? Data(contentsOf: backupURL), Self.isUsableIndex(old) {
+                    _ = restoreIndexFromBackup()
+                    TintLog.write("restoreIfNeeded: restored full original config from backup after lock-restore")
+                }
+                lockRestored = false
+            }
             if active {
                 NSLog("AS tint: wallpaper already restored, keep backup for later")
                 TintLog.write("restore skipped: config already original (keep backup)")
@@ -158,6 +309,8 @@ final class MenuBarTint {
             active = false
             return
         }
+        // 当前壁纸仍是我们的染色图: 用备份配置还原
+        lockRestored = false
         guard restoreIndexFromBackup() else {
             active = false
             NSLog("AS tint: no valid backup, wallpaper left untouched")
@@ -166,20 +319,35 @@ final class MenuBarTint {
         active = false
     }
 
+    /// 系统没接受公开接口的锁屏还原时(锁屏瞬间被忽略), 用备份配置强制还原
+    func forceRestoreFromBackup() {
+        guard restoreIndexFromBackup() else {
+            active = false
+            lockRestored = false
+            return
+        }
+        active = false
+        lockRestored = false
+    }
+
     /// 用给定的 3x3 颜色渲染与画面一致的暗色渐变并设为壁纸; 返回是否至少有一个屏幕设置成功
+    /// - Parameter refreshBackup: false 用于解锁后刷新菜单栏样式的短暂过渡(原图→深色), 期间不刷新原始备份
     @discardableResult
-    func apply(colors: [Color], darken: Double) -> Bool {
+    func apply(colors: [Color], darken: Double, refreshBackup: Bool = true) -> Bool {
         let screens = NSScreen.screens
         TintLog.write("apply begin screens=\(screens.count) active=\(active) currentIsTinted=\(currentIsTinted())")
-        backupIndexIfNeeded()
+        guard !screens.isEmpty else { NSLog("AS tint: no screens, retry later"); TintLog.write("apply aborted: no screens"); return false }
+        if refreshBackup {
+            backupIndexIfNeeded()
+            lockRestored = false
+            recordOriginalImages()
+        }
         // 没有可用的(未染色)备份就不替换壁纸, 避免之后无法还原
         guard let backupData = try? Data(contentsOf: backupURL), Self.isUsableIndex(backupData) else {
             NSLog("AS tint: no usable wallpaper backup; not replacing")
             TintLog.write("apply aborted: no usable backup")
             return false
         }
-        // 锁屏/刚唤醒时屏幕列表可能为空, 等下一次兜底重试
-        guard !screens.isEmpty else { NSLog("AS tint: no screens, retry later"); TintLog.write("apply aborted: no screens"); return false }
         var appliedAny = false
         for s in screens {
             let size = CGSize(width: 480, height: 300)
