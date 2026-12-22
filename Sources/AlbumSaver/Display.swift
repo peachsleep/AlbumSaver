@@ -184,12 +184,18 @@ final class DisplayController: ObservableObject {
     private var tintTask: Task<Void, Never>?
     private var repairTask: Task<Void, Never>?
     private var repairGeneration = 0
+    private var restyleTask: Task<Void, Never>?
+    private var restyling = false
+    private var lastRestyleOK = false
+    private var lastLockedState: Bool?
+    private var startedAt = Date()
     private var lastApplyAt = Date.distantPast
     private var activityToken: NSObjectProtocol?
     private var sigSources: [DispatchSourceSignal] = []
 
     func start(core: Core) {
         self.core = core
+        startedAt = Date()
         let m = core.model.music
         Publishers.CombineLatest(m.$musicRunning, m.$playing)
             .sink { [weak self] _, _ in DispatchQueue.main.async { self?.evaluate() } }
@@ -221,7 +227,10 @@ final class DisplayController: ObservableObject {
         let wsc = NSWorkspace.shared.notificationCenter
         // 切换 Space 后系统会换成该 Space 原来的壁纸, 用新的染色图重新设置一次当前桌面
         wsc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.scheduleForcedTintSync([0.25, 1.0, 2.5]) }
+            Task { @MainActor in
+                TintLog.write("event activeSpaceDidChange")
+                self?.scheduleForcedTintSync([0.25, 1.0, 2.5], restyle: true)
+            }
         }
         // 睡眠/熄屏唤醒后系统可能延迟一段时间才把壁纸换回原图: 无条件强制重设几次(新文件名),
         // 不能只看 Index.plist 是否指向染色图——系统可能配置已改但画面没刷新
@@ -229,7 +238,10 @@ final class DisplayController: ObservableObject {
                      NSWorkspace.screensDidWakeNotification,
                      NSWorkspace.sessionDidBecomeActiveNotification] {
             wsc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.scheduleForcedTintSync([0.7, 2.2, 5.0, 12.0]) }
+                Task { @MainActor in
+                    TintLog.write("event \(name.rawValue) locked=\(self?.sessionIsLocked() ?? false)")
+                    self?.scheduleForcedTintSync([0.7, 2.2, 5.0, 12.0], restyle: true)
+                }
             }
         }
         wsc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
@@ -250,6 +262,7 @@ final class DisplayController: ObservableObject {
         idleTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkIdle() }
         }
+        TintLog.write("---- app started mode=\(mode) tintMenuBar=\(tintMenuBar) autoSaver=\(autoSaver) idleMinutes=\(idleMinutes) locked=\(sessionIsLocked()) front=\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "nil") screens=\(NSScreen.screens.count) configTinted=\(tint.currentIsTinted())")
         observeLock()
         lastScreens = NSScreen.screens.map { "\($0.frame)" }.joined(separator: ";")
         evaluate()
@@ -275,6 +288,7 @@ final class DisplayController: ObservableObject {
         removeMonitors()
         cursorTimer?.invalidate(); cursorTimer = nil
         repairTask?.cancel(); repairTask = nil
+        restyleTask?.cancel(); restyleTask = nil
         tintTask?.cancel(); tintTask = nil
         if let activityToken {
             ProcessInfo.processInfo.endActivity(activityToken)
@@ -304,24 +318,33 @@ final class DisplayController: ObservableObject {
         let c = DistributedNotificationCenter.default()
         c.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
+                TintLog.write("event screenIsLocked ordered=2 locked=\(self?.sessionIsLocked() ?? false)")
                 self?.repairTask?.cancel()
+                self?.restyleTask?.cancel()
                 self?.restoreForLock()
             }
         }
         c.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                // 解锁后强制重设几次, 覆盖系统还原壁纸、解锁初期屏幕未完全就绪、延迟写回原壁纸等情况
-                self?.scheduleForcedTintSync([0.8, 2.5, 5.0, 9.0, 15.0, 25.0])
+                TintLog.write("event screenIsUnlocked ordered=2 locked=\(self?.sessionIsLocked() ?? false) shown=\(String(describing: self?.shown))")
+                // 解锁后强制重设多次(含较长延迟), 覆盖系统延迟写回原壁纸/解锁初期屏幕未就绪等情况;
+                // 首次成功后还会切一次前台应用, 让系统重新计算菜单栏外观(系统有时会沿用锁屏前旧壁纸的样式)
+                self?.scheduleForcedTintSync([0.8, 2.5, 5.0, 9.0, 15.0, 25.0, 40.0, 60.0], restyle: true)
             }
         }
     }
 
     /// 锁屏瞬间还原原壁纸, 让锁屏界面显示用户自己的壁纸; 停掉延迟染色任务, 解锁后再自动换回
     private func restoreForLock() {
-        guard tint.needsRestore else { return }
+        guard tint.needsRestore else {
+            TintLog.write("restoreForLock skipped: needsRestore=false active=\(tint.active) configTinted=\(tint.currentIsTinted())")
+            return
+        }
         tintTask?.cancel(); tintTask = nil
         NSLog("AS lock: restore original wallpaper for lock screen")
+        TintLog.write("restoreForLock: restoring original wallpaper")
         tint.restoreIfNeeded()
+        TintLog.write("restoreForLock done: configTinted=\(tint.currentIsTinted()) active=\(tint.active)")
     }
 
     /// 当前会话是否处于锁屏状态(以系统会话状态为准, 避免通知漏发或延迟导致误判)
@@ -343,44 +366,70 @@ final class DisplayController: ObservableObject {
     }
 
     /// 唤醒/解锁后的强制重设: 不因 Index.plist 看起来正常就跳过, 真正重新调用系统接口设置一次
-    private func scheduleForcedTintSync(_ delays: [Double]) {
+    private func scheduleForcedTintSync(_ delays: [Double], restyle: Bool = false) {
         repairGeneration += 1
         let gen = repairGeneration
         repairTask?.cancel()
         guard !delays.isEmpty else { return }
+        TintLog.write("scheduleForcedTintSync delays=\(delays) restyle=\(restyle) gen=\(gen)")
         repairTask = Task { @MainActor [weak self] in
+            var restyledFirst = false
+            var restyledLater = false
             for delay in delays {
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 guard !Task.isCancelled, let self, self.repairGeneration == gen else { return }
-                self.forceTintSync()
+                let applied = self.forceTintSync()
+                guard applied, restyle else { continue }
+                // 壁纸设置是异步生效的, 稍等片刻再触发菜单栏重算。
+                // 第一次成功后触发一次; 之后在较晚的重试(>=4 秒)成功后再补一次, 防止第一次发生时系统还没真正显示桌面
+                if !restyledFirst {
+                    restyledFirst = true
+                    self.lastRestyleOK = false
+                    self.scheduleMenuBarRestyle(after: 0.8)
+                } else if !restyledLater, delay >= 4.0, !self.lastRestyleOK {
+                    restyledLater = true
+                    self.scheduleMenuBarRestyle(after: 0.8)
+                }
             }
         }
     }
 
-    private func forceTintSync() {
-        guard core != nil, !shuttingDown else { return }
+    @discardableResult
+    private func forceTintSync() -> Bool {
+        guard core != nil, !shuttingDown else { return false }
         guard tintMenuBar, shown == .desktop else {
+            TintLog.write("forceTintSync skip: tintMenuBar=\(tintMenuBar) shown=\(String(describing: shown))")
             if tint.needsRestore { tint.restoreIfNeeded() }
-            return
+            return false
         }
-        guard !sessionIsLocked() else { return }
+        guard !sessionIsLocked() else {
+            TintLog.write("forceTintSync skip: session still locked")
+            return false
+        }
         lastApplyAt = .distantPast
-        applyDarkWallpaper(force: true)
+        return applyDarkWallpaper(force: true)
     }
 
-    private func applyDarkWallpaper(force: Bool = false) {
+    @discardableResult
+    private func applyDarkWallpaper(force: Bool = false) -> Bool {
         let now = Date()
         // 同一轮修复里短时间内不反复重写壁纸, 留给定时检查按节拍重试
-        if !force && now.timeIntervalSince(lastApplyAt) < 1.2 { return }
+        if !force && now.timeIntervalSince(lastApplyAt) < 1.2 { return false }
         lastApplyAt = now
-        tint.apply(colors: Array(repeating: Color(red: 0.016, green: 0.02, blue: 0.027), count: 9), darken: 0)
+        let ok = tint.apply(colors: Array(repeating: Color(red: 0.016, green: 0.02, blue: 0.027), count: 9), darken: 0)
+        TintLog.write("applyDarkWallpaper force=\(force) ok=\(ok) front=\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "nil")")
+        return ok
     }
 
     /// 确保桌面层时壁纸处于深色染色状态; 系统因锁屏/解锁、切换 Space 还原过壁纸时重新补回
     private func ensureDesktopTint() {
         guard tintMenuBar, shown == .desktop else { return }
         if tint.isHealthy() { return }
-        applyDarkWallpaper()
+        TintLog.write("ensureDesktopTint: unhealthy active=\(tint.active) configTinted=\(tint.currentIsTinted()) -> re-apply")
+        let ok = applyDarkWallpaper()
+        // 补染后同样需要让系统重算菜单栏样式(系统偶尔会保留旧壁纸对应的浅色菜单栏);
+        // 启动瞬间不做, 避免刚打开应用就切换一次前台应用
+        if ok, Date().timeIntervalSince(startedAt) > 4 { scheduleMenuBarRestyle(after: 0.8) }
     }
 
     func syncTint() {
@@ -392,6 +441,87 @@ final class DisplayController: ObservableObject {
         } else if tint.needsRestore {
             tint.restoreIfNeeded()
         }
+    }
+
+    /// 系统改了壁纸后, 菜单栏有时不会立刻按新壁纸重新计算样式(仍沿用旧壁纸的浅色/深色文字与底色),
+    /// 直到前台应用发生变化才刷新。这里在解锁/唤醒补设壁纸后短暂切一次前台应用再切回, 触发系统重算菜单栏。
+    private func scheduleMenuBarRestyle(after delay: Double) {
+        guard tintMenuBar, shown == .desktop else { return }
+        restyleTask?.cancel()
+        restyleTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self, !self.shuttingDown, self.shown == .desktop, self.tintMenuBar else { return }
+            self.restyleMenuBar()
+        }
+    }
+
+    private func restyleMenuBar() {
+        guard !restyling else { TintLog.write("restyle skipped: already running"); return }
+        guard let ws = NSWorkspace.shared.frontmostApplication else { TintLog.write("restyle skipped: no frontmost"); return }
+        let prevPID = ws.processIdentifier
+        // 前台是全屏应用/覆盖全屏的窗口时菜单栏本身不可见, 不要激活别的应用导致切 Space
+        if foregroundAppIsFullScreen(pid: prevPID) {
+            TintLog.write("restyle skipped: front app \(ws.localizedName ?? "?") is fullscreen")
+            return
+        }
+        let candidates = NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular && $0.processIdentifier != prevPID && $0.bundleIdentifier != Bundle.main.bundleIdentifier
+        }
+        // 优先找没有可见窗口的应用(避免把用户的其他窗口临时翻到最前)或访达
+        var visiblePIDs = Set<pid_t>()
+        if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+            for info in list {
+                if let owner = info[kCGWindowOwnerPID as String] as? pid_t, let layer = info[kCGWindowLayer as String] as? Int, layer == 0 {
+                    visiblePIDs.insert(owner)
+                }
+            }
+        }
+        let noWindow = candidates.filter { !visiblePIDs.contains($0.processIdentifier) }
+        guard let alt = noWindow.first(where: { $0.bundleIdentifier == "com.apple.finder" })
+                ?? noWindow.first
+                ?? candidates.first(where: { $0.bundleIdentifier == "com.apple.finder" })
+                ?? candidates.first else {
+            TintLog.write("restyle skipped: no alternate regular app")
+            return
+        }
+        restyling = true
+        TintLog.write("restyle begin front=\(ws.localizedName ?? "?") alt=\(alt.localizedName ?? "?")")
+        alt.activate(options: [])
+        Task { @MainActor [weak self] in
+            // 等前台真正切换过去(最多 0.6 秒), 再做下一次切换
+            let deadline = Date().addingTimeInterval(0.6)
+            while Date() < deadline, NSWorkspace.shared.frontmostApplication?.processIdentifier == prevPID {
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            let switched = NSWorkspace.shared.frontmostApplication?.processIdentifier != prevPID
+            // 短暂停留让系统用“前台应用变化”事件重算菜单栏外观
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            if let prev = NSWorkspace.shared.runningApplications.first(where: { $0.processIdentifier == prevPID }) {
+                prev.activate(options: [])
+            }
+            let backDeadline = Date().addingTimeInterval(0.8)
+            while Date() < backDeadline, NSWorkspace.shared.frontmostApplication?.processIdentifier != prevPID {
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            let back = NSWorkspace.shared.frontmostApplication?.processIdentifier == prevPID
+            TintLog.write("restyle done switched=\(switched) back=\(back) front=\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")")
+            self?.lastRestyleOK = switched && back
+            self?.restyling = false
+        }
+    }
+
+    /// 当前前台应用是否有一个铺满整个屏幕的普通窗口(全屏应用/全屏视频), 用于避免误切 Space
+    private func foregroundAppIsFullScreen(pid: pid_t) -> Bool {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return false }
+        let screens = NSScreen.screens
+        for info in list {
+            guard let owner = info[kCGWindowOwnerPID as String] as? pid_t, owner == pid,
+                  let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
+                  let bounds = info[kCGWindowBounds as String] as? [String: Any],
+                  let w = bounds["Width"] as? CGFloat, let h = bounds["Height"] as? CGFloat else { continue }
+            if screens.contains(where: { w >= $0.frame.width * 0.98 && h >= $0.frame.height * 0.985 }) { return true }
+        }
+        return false
     }
 
     /// 菜单里改了模式后调用
@@ -486,11 +616,19 @@ final class DisplayController: ObservableObject {
     func showOverlayNow() { show(.overlay) }
 
     private func checkIdle() {
+        let locked = sessionIsLocked()
+        if locked != lastLockedState {
+            lastLockedState = locked
+            TintLog.write("poll: session locked=\(locked) shown=\(String(describing: shown)) configTinted=\(tint.currentIsTinted()) active=\(tint.active)")
+        }
         // 兜底: 每 2 秒检查壁纸状态, 不依赖锁屏/唤醒通知是否送达;
         // 覆盖锁屏几分钟到十几分钟后解锁、锁屏通知漏发(定时还原原壁纸)、系统重载壁纸、新建 Space、切换桌面等情况
-        if sessionIsLocked() {
+        if locked {
             if tint.needsRestore { restoreForLock() }
-        } else if shown == .desktop, tintMenuBar {
+            // 锁屏期间不要触发自动全屏: 否则长时间锁屏(超过自动全屏分钟数)后解锁会直接进入全屏盖住而不是桌面层
+            return
+        }
+        if shown == .desktop, tintMenuBar {
             syncTint()
         }
         guard autoSaver, shown != .overlay else { return }
@@ -647,6 +785,7 @@ final class DisplayController: ObservableObject {
             if let s = NSScreen.main ?? NSScreen.screens.first { controls.attach(core: core, screen: s) }
         }
         NSLog("AS display show \(kind) windows=\(windows.count) level=\(lvl.rawValue) frames=\(windows.map { $0.window.frame }) screens=\(NSScreen.screens.map { $0.frame })")
+        TintLog.write("display show \(kind) windows=\(windows.count)")
         if kind == .overlay { beginOverlay() }
     }
 

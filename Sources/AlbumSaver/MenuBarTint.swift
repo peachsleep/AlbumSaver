@@ -106,26 +106,33 @@ final class MenuBarTint {
         if Self.isDegenerateIndex(data),
            let old = try? Data(contentsOf: backupURL), Self.isUsableIndex(old), !Self.isDegenerateIndex(old) {
             NSLog("AS tint: current Index is a system default reset; keeping existing backup")
+            TintLog.write("backup skipped: current Index degenerate, keep existing backup (\(old.count)B)")
             return
         }
         do {
             try data.write(to: backupURL, options: .atomic)
             NSLog("AS tint backed up Index.plist (\(data.count) bytes)")
-        } catch { NSLog("AS tint backup error: \(error)") }
+            TintLog.write("backup saved \(data.count)B")
+        } catch { NSLog("AS tint backup error: \(error)"); TintLog.write("backup error: \(error)") }
     }
 
     private func restoreIndexFromBackup() -> Bool {
-        guard let data = try? Data(contentsOf: backupURL) else { return false }
+        guard let data = try? Data(contentsOf: backupURL) else {
+            TintLog.write("restore failed: no backup file")
+            return false
+        }
         guard Self.isUsableIndex(data) else {
             NSLog("AS tint: backup contains tinted state, refuse to restore")
+            TintLog.write("restore refused: backup contains tint (\(data.count)B)")
             return false
         }
         if Self.isDegenerateIndex(data) {
             NSLog("AS tint: backup is a system default/reset config, restoring it may not be the user's original wallpaper")
         }
-        do { try data.write(to: indexURL, options: .atomic) } catch { NSLog("AS tint index restore error: \(error)"); return false }
+        do { try data.write(to: indexURL, options: .atomic) } catch { NSLog("AS tint index restore error: \(error)"); TintLog.write("restore write error: \(error)"); return false }
         restartWallpaperAgent()
         NSLog("AS tint restored Index.plist from backup, WallpaperAgent restarted")
+        TintLog.write("restored original Index from backup (\(data.count)B), WallpaperAgent restarted")
         return true
     }
 
@@ -144,7 +151,10 @@ final class MenuBarTint {
         // 当前壁纸已经不是我们的图(用户自己换了壁纸, 或系统在锁屏期间已改回原壁纸): 不动它, 只结束染色状态。
         // 备份保留, 之后重新染色或退出时仍可用来兜底。
         guard currentIsTinted() else {
-            if active { NSLog("AS tint: wallpaper already restored, keep backup for later") }
+            if active {
+                NSLog("AS tint: wallpaper already restored, keep backup for later")
+                TintLog.write("restore skipped: config already original (keep backup)")
+            }
             active = false
             return
         }
@@ -156,17 +166,21 @@ final class MenuBarTint {
         active = false
     }
 
-    /// 用给定的 3x3 颜色渲染与画面一致的暗色渐变并设为壁纸
-    func apply(colors: [Color], darken: Double) {
+    /// 用给定的 3x3 颜色渲染与画面一致的暗色渐变并设为壁纸; 返回是否至少有一个屏幕设置成功
+    @discardableResult
+    func apply(colors: [Color], darken: Double) -> Bool {
+        let screens = NSScreen.screens
+        TintLog.write("apply begin screens=\(screens.count) active=\(active) currentIsTinted=\(currentIsTinted())")
         backupIndexIfNeeded()
         // 没有可用的(未染色)备份就不替换壁纸, 避免之后无法还原
         guard let backupData = try? Data(contentsOf: backupURL), Self.isUsableIndex(backupData) else {
             NSLog("AS tint: no usable wallpaper backup; not replacing")
-            return
+            TintLog.write("apply aborted: no usable backup")
+            return false
         }
         // 锁屏/刚唤醒时屏幕列表可能为空, 等下一次兜底重试
-        let screens = NSScreen.screens
-        guard !screens.isEmpty else { NSLog("AS tint: no screens, retry later"); return }
+        guard !screens.isEmpty else { NSLog("AS tint: no screens, retry later"); TintLog.write("apply aborted: no screens"); return false }
+        var appliedAny = false
         for s in screens {
             let size = CGSize(width: 480, height: 300)
             let view = ZStack {
@@ -191,8 +205,13 @@ final class MenuBarTint {
                 try NSWorkspace.shared.setDesktopImageURL(f, for: s, options: [.imageScaling: NSImageScaling.scaleAxesIndependently.rawValue,
                                                                               .allowClipping: false])
                 active = true
+                appliedAny = true
                 NSLog("AS tint applied \(f.lastPathComponent) back=\(NSWorkspace.shared.desktopImageURL(for: s)?.lastPathComponent ?? "nil")")
-            } catch { NSLog("AS tint set error: \(error)") }
+                TintLog.write("apply ok \(f.lastPathComponent) screen=\(s.frame) readback=\(NSWorkspace.shared.desktopImageURL(for: s)?.lastPathComponent ?? "nil")")
+            } catch {
+                NSLog("AS tint set error: \(error)")
+                TintLog.write("apply error screen=\(s.frame): \(error.localizedDescription)")
+            }
         }
         // 清理旧文件(保留最近 3 个, 且绝不删除仍被系统壁纸配置引用的文件)
         let referenced = referencedTintFiles()
@@ -201,5 +220,7 @@ final class MenuBarTint {
         where !referenced.contains(u.lastPathComponent) {
             try? FileManager.default.removeItem(at: u)
         }
+        TintLog.write("apply end appliedAny=\(appliedAny) active=\(active) configTinted=\(currentIsTinted())")
+        return appliedAny
     }
 }
