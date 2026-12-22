@@ -161,3 +161,7 @@ website/                            产品介绍网站（可直接部署到 GitH
 docs/screenshots/                   README 截图
 build_app.sh / build_dmg.sh / build_pkg.sh
 ```
+
+## 开源协议
+
+本项目采用 [MIT License](LICENSE)。你可以自由使用、修改、分发，甚至用于商业用途，只需保留版权声明。
