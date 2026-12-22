@@ -3,8 +3,6 @@
   <h1>为 macOS 设计的动态壁纸与专辑墙，支持 Apple Music / QQ音乐 / 网易云音乐</h1>
   <p>把正在播放的歌，铺满整个桌面。</p>
   <p>
-    <a href="website/downloads/AlbumSaver-1.0.0.dmg">下载 DMG</a>
-    ·
     <a href="website/downloads/安装说明.txt">安装说明</a>
   </p>
 </div>
@@ -12,10 +10,6 @@
 AlbumSaver 是一个常驻 macOS 菜单栏的免费小工具。它读取 Apple Music、QQ音乐、网易云音乐正在播放的歌曲，把专辑封面铺成一面缓慢流动的封面墙，并在播放时显示大封面、歌词、进度条和播放控制。
 
 ## 截图
-
-### 动态演示
-
-![AlbumSaver 歌词屏保动态演示](docs/screenshots/demo-lyrics.gif)
 
 ### 桌面壁纸：歌词屏保
 
