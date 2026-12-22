@@ -1,14 +1,17 @@
 import SwiftUI
 import AppKit
 
-/// 菜单栏背景由系统用桌面壁纸绘制。这里把系统壁纸换成与当前画面同色的渐变图, 菜单栏就会跟着变色。
+/// 菜单栏背景由系统用桌面壁纸顶部颜色绘制。这里把系统壁纸换成深色渐变图, 菜单栏就会跟着变深。
 /// 原壁纸配置在替换前整份备份到 wallpaper-backup/Index.plist, 锁屏、关闭或退出时还原。
 /// 只有当前壁纸仍是我们的图时才还原备份, 避免把用户后来自己改的壁纸覆盖掉。
 ///
-/// 染色与锁屏还原都只通过公开的 NSWorkspace.setDesktopImageURL / desktopImageURL 完成, 不手工改写 Index.plist 去“伪造”配置:
-/// 手工改配置再重启 WallpaperAgent 容易和系统自己的写入竞争, 出现配置已指向染色图、实际画面或菜单栏却还是原样的状态。
-/// 锁屏时先用记录下来的原壁纸图片把桌面换回原图(锁屏界面直接使用桌面壁纸), 这样系统各环节的记录始终一致,
-/// 解锁后再用公开接口换回深色图, 菜单栏样式才会跟着重新计算。只有拿不到原壁纸文件时才退回“写备份配置 + 重启 WallpaperAgent”。
+/// 关键: macOS 按“Space”分别保存壁纸, 菜单栏颜色也按 Space 各自采样。NSWorkspace.setDesktopImageURL 只改
+/// “调用进程所在的当前 Space”, 其它 Space 仍是原壁纸。所以设置当前 Space 后还要把这份染色配置铺到所有 Space
+/// (改写 Index.plist 里其它 Space 的 Desktop + 重启 WallpaperAgent), 否则锁屏/解锁、切换桌面后菜单栏会
+/// 按别的 Space 的原壁纸着色(浅色)。为避免“配置指向染色图、画面却还是原图”的假染色, 多 Space 同步放在
+/// 当前 Space 写入落盘之后延迟执行, 且只改非染色的 Space、保留当前 Space 不动。
+///
+/// 锁屏时先用记录下来的原壁纸图片把当前桌面换回原图(锁屏界面直接使用桌面壁纸), 解锁后再换回深色图并再次同步所有 Space。
 @MainActor
 final class MenuBarTint {
     private let dir = Dirs.make(.cachesDirectory, "menubar")
@@ -16,6 +19,11 @@ final class MenuBarTint {
     private(set) var active = false
     /// 锁屏时用公开接口换回了原壁纸图片(还没恢复完整原配置)
     private(set) var lockRestored = false
+
+    /// 多 Space 同步任务与节流: setDesktopImageURL 只改当前 Space,
+    /// 其余 Space 需要把染色配置铺过去, 否则锁屏/解锁后菜单栏会按别的 Space 的原壁纸着色。
+    private var syncTask: Task<Void, Never>?
+    private var lastSyncAt = Date.distantPast
 
     // 整份系统壁纸配置的备份(任何类型的壁纸都能原样还原)
     private let indexURL = FileManager.default.homeDirectoryForCurrentUser
@@ -286,6 +294,109 @@ final class MenuBarTint {
         try? p.run(); p.waitUntilExit()
     }
 
+    // MARK: - 多 Space 同步
+
+    /// 在一份 Desktop 配置里找到我们生成的染色文件名
+    private static func tintFileIn(_ desktop: [String: Any]) -> String? {
+        var name: String?
+        func walk(_ any: Any) {
+            if let s = any as? String {
+                if s.contains(tintMarker), let n = s.split(separator: "/").last { name = String(n) }
+            } else if let a = any as? [Any] { a.forEach(walk) }
+            else if let dict = any as? [String: Any] { dict.values.forEach(walk) }
+        }
+        walk(desktop)
+        return name
+    }
+
+    /// 在所有 Space 中取最新的一张染色桌面配置作为模板。
+    /// 系统把壁纸按 Space 分别保存在 Spaces/<uuid>/Default/Desktop 与 Spaces/<uuid>/Displays/<id>/Desktop。
+    private func tintedDesktopTemplate() -> [String: Any]? {
+        guard let d = readIndex(), let spaces = d["Spaces"] as? [String: Any] else { return nil }
+        var best: (name: String, desktop: [String: Any])?
+        func consider(_ des: [String: Any]) {
+            guard let n = Self.tintFileIn(des) else { return }
+            if best == nil || n > best!.name { best = (n, des) }
+        }
+        for (_, raw) in spaces {
+            guard let s = raw as? [String: Any] else { continue }
+            if let disps = s["Displays"] as? [String: Any] {
+                for (_, rawD) in disps {
+                    if let dv = rawD as? [String: Any], let des = dv["Desktop"] as? [String: Any] { consider(des) }
+                }
+            }
+            if let def = s["Default"] as? [String: Any], let des = def["Desktop"] as? [String: Any] { consider(des) }
+        }
+        return best?.desktop
+    }
+
+    /// 把同一张深色桌面复制到所有 Space。NSWorkspace 只改当前 Space, 不补齐的话,
+    /// 锁屏/解锁、切换桌面、系统新建 Space 之后, 菜单栏就会按那个 Space 的原壁纸着色(浅色)。
+    /// 这里只改写仍不是染色图的 Space, 保留当前 Space(已由 setDesktopImageURL 正确设置)不动。
+    @discardableResult
+    private func syncAllSpaces(template: [String: Any]) -> Bool {
+        guard let newName = Self.tintFileIn(template) else { return false }
+        guard let d = readIndex(), var spaces = d["Spaces"] as? [String: Any] else { return false }
+        var changed = false
+        for (sid, raw) in spaces {
+            guard var s = raw as? [String: Any] else { continue }
+            if var def = s["Default"] as? [String: Any], let des = def["Desktop"] as? [String: Any],
+               Self.tintFileIn(des) != newName {
+                def["Desktop"] = template
+                s["Default"] = def
+                changed = true
+            }
+            if var disps = s["Displays"] as? [String: Any] {
+                for (did, rawD) in disps {
+                    guard var dv = rawD as? [String: Any], let des = dv["Desktop"] as? [String: Any],
+                          Self.tintFileIn(des) != newName else { continue }
+                    dv["Desktop"] = template
+                    disps[did] = dv
+                    changed = true
+                }
+                s["Displays"] = disps
+            }
+            spaces[sid] = s
+        }
+        guard changed else { return false }
+        var out = d
+        out["Spaces"] = spaces
+        guard let data = try? PropertyListSerialization.data(fromPropertyList: out, format: .binary, options: 0) else { return false }
+        do { try data.write(to: indexURL, options: .atomic) } catch {
+            NSLog("AS tint spaces write error: \(error)")
+            TintLog.write("syncAllSpaces write error: \(error.localizedDescription)")
+            return false
+        }
+        restartWallpaperAgent()
+        NSLog("AS tint synced all spaces to \(newName)")
+        TintLog.write("syncAllSpaces ok -> \(newName)")
+        return true
+    }
+
+    /// apply 成功后延迟一点再同步其它 Space: 等系统把当前 Space 的写入落盘,
+    /// 避免读到旧配置、用过期模板覆盖其它 Space 造成“假染色”(配置指向染色图但画面仍是原壁纸)。
+    func scheduleAllSpacesSync() {
+        guard active else { return }
+        syncTask?.cancel()
+        syncTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled, let self, self.active else { return }
+            guard self.currentSpaceIsTinted() else {
+                TintLog.write("syncAllSpaces skipped: current space not tinted")
+                return
+            }
+            // 节流: 解锁后的多次重试会反复换新文件名, 不必每次都重启 WallpaperAgent
+            guard Date().timeIntervalSince(self.lastSyncAt) >= 15 else { return }
+            guard let template = self.tintedDesktopTemplate() else {
+                TintLog.write("syncAllSpaces skipped: no tinted template")
+                return
+            }
+            if self.syncAllSpaces(template: template) {
+                self.lastSyncAt = Date()
+            }
+        }
+    }
+
     var needsRestore: Bool { active || currentIsTinted() }
 
     func adoptExisting() { active = true; NSLog("AS tint adopted existing") }
@@ -388,6 +499,7 @@ final class MenuBarTint {
         where !referenced.contains(u.lastPathComponent) {
             try? FileManager.default.removeItem(at: u)
         }
+        if appliedAny { scheduleAllSpacesSync() }
         TintLog.write("apply end appliedAny=\(appliedAny) active=\(active) configTinted=\(currentIsTinted())")
         return appliedAny
     }

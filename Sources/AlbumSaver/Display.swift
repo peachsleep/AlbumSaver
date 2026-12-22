@@ -183,6 +183,7 @@ final class DisplayController: ObservableObject {
     @AppStorage("openMainOnLaunch") var openMainOnLaunch = true
     private var tintTask: Task<Void, Never>?
     private var repairTask: Task<Void, Never>?
+    private var unlockFullscreenDone = false
     private var repairGeneration = 0
     private var lockVerifyTask: Task<Void, Never>?
     private var lastLockedState: Bool?
@@ -321,6 +322,7 @@ final class DisplayController: ObservableObject {
                 TintLog.write("event screenIsLocked ordered=2 locked=\(self?.sessionIsLocked() ?? false)")
                 self?.repairTask?.cancel()
                 self?.lockVerifyTask?.cancel()
+                self?.unlockFullscreenDone = false
                 self?.restoreForLock()
             }
         }
@@ -328,8 +330,10 @@ final class DisplayController: ObservableObject {
             MainActor.assumeIsolated {
                 TintLog.write("event screenIsUnlocked ordered=2 locked=\(self?.sessionIsLocked() ?? false) shown=\(String(describing: self?.shown))")
                 self?.lockVerifyTask?.cancel()
-                // 解锁后先等一小会儿让解锁动画/会话激活完成, 再换回深色壁纸并多次重试;
-                // 5 秒左右还会做一次“原壁纸→深色”的真实切换, 确保系统按深色壁纸重新计算菜单栏样式
+                // 解锁后立即进全屏(短延迟等解锁动画结束), 由用户手动退出; 只进一次
+                self?.enterFullscreenAfterUnlock()
+                // 再换回深色壁纸并多次重试; 5 秒左右还会做一次“原壁纸→深色”的真实切换,
+                // 确保系统按深色壁纸重新计算菜单栏样式
                 self?.scheduleForcedTintSync([0.9, 2.2, 5.0, 9.0, 15.0, 25.0, 40.0, 60.0], transitionIfStale: true)
             }
         }
@@ -465,6 +469,26 @@ final class DisplayController: ObservableObject {
         }
         lastApplyAt = .distantPast
         return applyDarkWallpaper(force: true)
+    }
+
+    /// 解锁后立即进入全屏(overlay): 全屏进入/退出会让窗口服务器重新采样深色壁纸,
+    /// 从而把卡在旧壁纸浅色上的菜单栏刷新成深色(Apple 已知 bug FB25326597)。
+    /// 进入后由用户手动按 Esc 退出; 每次锁屏→解锁只进一次, 退出后不再反复进。
+    private func enterFullscreenAfterUnlock() {
+        guard !unlockFullscreenDone else { return }
+        unlockFullscreenDone = true
+        TintLog.write("unlock: schedule enter fullscreen")
+        Task { @MainActor [weak self] in
+            // 等解锁动画结束(约 0.3s)再进, 避免和锁屏界面的淡出冲突
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard let self, !self.shuttingDown, !self.sessionIsLocked(),
+                  self.shown == .desktop, self.tintMenuBar else {
+                TintLog.write("unlock fullscreen skipped")
+                return
+            }
+            TintLog.write("unlock: enter fullscreen")
+            self.show(.overlay)
+        }
     }
 
     @discardableResult
