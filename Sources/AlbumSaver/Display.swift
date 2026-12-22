@@ -297,21 +297,30 @@ final class DisplayController: ObservableObject {
         completions.forEach { $0() }
     }
 
-    // 锁屏期间保持深色壁纸不动(之前锁屏还原再换回的做法在长时间锁屏后不可靠:
-    // 系统会延迟写回原壁纸, 而 Index 配置看起来已更新但实际画面和菜单栏没有刷新)
+    // 锁屏时先还原原壁纸(锁屏界面使用桌面壁纸, 保留深色渐变会让整个锁屏只剩一片黑),
+    // 解锁后再强制换回深色壁纸并多次重试(长时间锁屏后系统可能延迟写回自己的壁纸配置)
     private func observeLock() {
         let c = DistributedNotificationCenter.default()
         c.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.repairTask?.cancel()
+                self?.restoreForLock()
             }
         }
         c.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                // 解锁后强制重设几次, 覆盖系统把壁纸还原、解锁初期屏幕未完全就绪、延迟写回原壁纸等情况
+                // 解锁后强制重设几次, 覆盖系统还原壁纸、解锁初期屏幕未完全就绪、延迟写回原壁纸等情况
                 self?.scheduleForcedTintSync([0.8, 2.5, 5.0, 9.0, 15.0, 25.0])
             }
         }
+    }
+
+    /// 锁屏瞬间还原原壁纸, 让锁屏界面显示用户自己的壁纸; 停掉延迟染色任务, 解锁后再自动换回
+    private func restoreForLock() {
+        guard tint.needsRestore else { return }
+        tintTask?.cancel(); tintTask = nil
+        NSLog("AS lock: restore original wallpaper for lock screen")
+        tint.restoreIfNeeded()
     }
 
     /// 当前会话是否处于锁屏状态(以系统会话状态为准, 避免通知漏发或延迟导致误判)
@@ -402,8 +411,8 @@ final class DisplayController: ObservableObject {
     func syncTint() {
         guard core != nil, !shuttingDown else { return }
         if tintMenuBar, shown == .desktop {
-            // 锁屏期间保持深色壁纸; 解锁后由强制重设与定时检查兜底
-            if sessionIsLocked() { return }
+            // 锁屏期间保持原壁纸供锁屏界面显示; 解锁后由强制重设与定时检查自动换回深色
+            if sessionIsLocked() { restoreForLock(); return }
             ensureDesktopTint()
         } else if tint.needsRestore {
             tint.restoreIfNeeded()
@@ -503,8 +512,10 @@ final class DisplayController: ObservableObject {
 
     private func checkIdle() {
         // 兜底: 每 2 秒检查壁纸状态, 不依赖锁屏/唤醒通知是否送达;
-        // 覆盖锁屏几分钟到十几分钟后解锁、系统重载壁纸、新建 Space、切换桌面、平台暂停/恢复等情况
-        if shown == .desktop, tintMenuBar {
+        // 覆盖锁屏几分钟到十几分钟后解锁、锁屏通知漏发(定时还原原壁纸)、系统重载壁纸、新建 Space、切换桌面等情况
+        if sessionIsLocked() {
+            if tint.needsRestore { restoreForLock() }
+        } else if shown == .desktop, tintMenuBar {
             syncTint()
         }
         guard autoSaver, shown != .overlay else { return }

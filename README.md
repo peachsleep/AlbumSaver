@@ -128,7 +128,7 @@ macOS 的菜单栏是半透明材质，颜色由它背后的**桌面壁纸**决�
 2. 首次替换前，把系统壁纸配置 `~/Library/Application Support/com.apple.wallpaper/Store/Index.plist` 整份备份到 `~/Library/Application Support/AlbumSaver/wallpaper-backup/Index.plist`；
 3. 调用 `NSWorkspace.setDesktopImageURL` 把当前桌面的壁纸换成深色图；
 4. 因为系统按 Space / 显示器分别保存壁纸，应用还会同步修改 `Index.plist` 里所有 `Spaces`、`Displays` 和 `SystemDefault` 的桌面壁纸引用，并重启 `WallpaperAgent` 让系统重新加载，避免切换到其他桌面后菜单栏又变回原壁纸的黄色；
-5. 锁屏期间不再还原壁纸；解锁、睡眠唤醒、切换 Space 后会强制重新设置几次，并每 2 秒校验配置和当前桌面状态，发现被系统改回原壁纸就自动补回；
+5. 锁屏时先还原原壁纸，让锁屏界面显示用户自己的壁纸；解锁、睡眠唤醒、切换 Space 后再强制重新设置几次，并每 2 秒校验配置和当前桌面状态，发现被系统改回原壁纸就自动补回；
 6. 退出应用、关闭「桌面层时替换壁纸」或退出桌面层时，只有当前壁纸仍是应用生成的图时才用备份还原原配置，不会覆盖用户后来手动换的壁纸。
 
 > 注意：这个功能会实际修改系统壁纸，并直接读写系统壁纸配置文件；如果系统升级改变配置结构，可能需要适配。关闭该开关或正常退出应用即可恢复原壁纸。
