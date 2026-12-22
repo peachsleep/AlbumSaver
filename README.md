@@ -171,3 +171,12 @@ build_app.sh / build_dmg.sh / build_pkg.sh
 ## 开源协议
 
 本项目采用 [MIT License](LICENSE)。你可以自由使用、修改、分发，甚至用于商业用途，只需保留版权声明。
+
+---
+
+<details>
+<summary>🙇 一点说明</summary>
+
+此项目由 DeepSeek V4.1 Flash & Pro 构建，只有测试工作和提出需求是本人做的。完全不懂代码，还请多多指教 (๑•̀ㅂ•́)و✧
+
+</details>
